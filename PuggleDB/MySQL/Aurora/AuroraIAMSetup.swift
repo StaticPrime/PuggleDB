@@ -300,10 +300,7 @@ struct AuroraIAMSetupSheet: View {
                 }
                 GridRow {
                     Text("May:").foregroundStyle(Theme.textSecondary)
-                    Picker("May", selection: $model.access) {
-                        ForEach(AuroraIAMSetupModel.Access.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    SegmentedPicker("May", selection: $model.access, options: AuroraIAMSetupModel.Access.allCases) { $0.title }.labelsHidden().fixedSize()
                 }
                 GridRow {
                     Text("")

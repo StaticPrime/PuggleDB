@@ -302,12 +302,9 @@ struct SQLServerProfilerView: View {
                 Divider()
             }
             RelationalToolFilterBar {
-                Picker("Collect", selection: $model.kind) {
-                    ForEach(SQLServerQueryProfiler.Kind.allCases, id: \.self) { kind in Text(kind.title).tag(kind) }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Collect", selection: $model.kind, options: SQLServerQueryProfiler.Kind.allCases) { kind in kind.title }
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 .help("Standard: logins, batches and procedure calls as they finish, with their cost. T-SQL: what clients send, as it starts.")
                 filterField("Database", $model.filterDatabase, width: 90)
                 filterField("Application", $model.filterApplication, width: 110)

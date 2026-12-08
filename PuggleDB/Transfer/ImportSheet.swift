@@ -779,13 +779,12 @@ private struct ImportSheetView: View {
         VStack(spacing: 0) {
             HStack {
                 if state.kind == .csv {
-                    Picker("Show", selection: $state.pane) {
-                        Text("Columns").tag(ImportSheetState.Pane.columns)
-                        Text("Documents").tag(ImportSheetState.Pane.documents)
-                    }
+                    SegmentedPicker("Show", selection: $state.pane, options: [
+                        (value: ImportSheetState.Pane.columns, label: "Columns"),
+                        (value: ImportSheetState.Pane.documents, label: "Documents"),
+                    ])
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                 } else {
                     Text("Preview").font(.db(11.5, .semibold)).foregroundStyle(Theme.textSecondary)
                 }

@@ -239,12 +239,9 @@ private struct SnowflakeRoleGrantView: View {
             }
             if state.fixedGrantee == nil {
                 FieldRow("To", width: 80) {
-                    Picker("Kind", selection: $state.granteeKind) {
-                        ForEach(state.granteeKinds, id: \.self) { kind in Text(kind.title).tag(kind) }
-                    }
+                    SegmentedPicker("Kind", selection: $state.granteeKind, options: state.granteeKinds) { kind in kind.title }
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                     .accessibilityLabel("Grant to a")
                     .onChange(of: state.granteeKind) { state.granteeName = "" }
                 }

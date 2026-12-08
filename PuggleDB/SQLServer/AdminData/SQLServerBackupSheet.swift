@@ -394,10 +394,7 @@ struct SQLServerBackupSheet: View {
             .padding(.horizontal, 18)
             .padding(.top, 16)
             .padding(.bottom, 10)
-            Picker("Page", selection: $model.page) {
-                ForEach(SQLServerBackupSheetModel.Page.allCases) { page in Text(page.rawValue).tag(page) }
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Page", selection: $model.page, options: SQLServerBackupSheetModel.Page.allCases) { page in page.rawValue }
             .labelsHidden()
             .padding(.horizontal, 18)
             .padding(.bottom, 10)
@@ -481,12 +478,9 @@ struct SQLServerBackupSheet: View {
                     Text(model.factsText).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                 }
                 FieldRow("Backup type") {
-                    Picker("Backup type", selection: $model.kind) {
-                        ForEach(SQLServerBackupTask.Kind.allCases, id: \.self) { kind in Text(kind.displayName).tag(kind) }
-                    }
-                    .pickerStyle(.segmented)
+                    SegmentedPicker("Backup type", selection: $model.kind, options: SQLServerBackupTask.Kind.allCases) { kind in kind.displayName }
                     .labelsHidden()
-                    .fixedSize()
+                    .layoutPriority(1)
                 }
                 FieldRow("") {
                     Toggle("Copy-only backup (outside the usual sequence, so later differential and log backups aren’t based on it)", isOn: $model.copyOnly)

@@ -150,14 +150,13 @@ struct SnowflakeFormatChoiceFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             FieldRow("File format", width: labelWidth) {
-                Picker("File format", selection: $draft.mode) {
-                    Text(standardTitle).tag(SnowflakeFormatChoiceDraft.Mode.standard)
-                    Text("A named format").tag(SnowflakeFormatChoiceDraft.Mode.named)
-                    Text("Options of its own").tag(SnowflakeFormatChoiceDraft.Mode.own)
-                }
+                SegmentedPicker("File format", selection: $draft.mode, options: [
+                    (value: SnowflakeFormatChoiceDraft.Mode.standard, label: standardTitle),
+                    (value: SnowflakeFormatChoiceDraft.Mode.named, label: "A named format"),
+                    (value: SnowflakeFormatChoiceDraft.Mode.own, label: "Options of its own"),
+                ])
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
             }
             switch draft.mode {
             case .standard:
@@ -185,12 +184,9 @@ struct SnowflakeFormatChoiceFields: View {
                 }
             case .own:
                 FieldRow("Type", width: labelWidth) {
-                    Picker("Type", selection: Binding(get: { draft.settings.type }, set: { draft.settings.retype($0) })) {
-                        ForEach(types) { type in Text(type.rawValue).tag(type) }
-                    }
+                    SegmentedPicker("Type", selection: Binding(get: { draft.settings.type }, set: { draft.settings.retype($0) }), options: types) { type in type.rawValue }
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                 }
                 SnowflakeFormatOptionsEditor(options: draft.settings.type.options, values: $draft.settings.values, height: optionsHeight)
             }

@@ -516,13 +516,12 @@ struct RedshiftUnloadSheet: View {
                                 + "cluster at once: to keep, share or load elsewhere. The cluster writes them with an IAM role that can reach the bucket.",
                             flow: flow, syntax: syntax, problem: form.problem, width: 700) {
             FieldRow("Rows of", width: labelWidth) {
-                Picker("Rows of", selection: $form.source) {
-                    Text("A table or view").tag(RedshiftUnloadForm.Source.table)
-                    Text("A query").tag(RedshiftUnloadForm.Source.query)
-                }
+                SegmentedPicker("Rows of", selection: $form.source, options: [
+                    (value: RedshiftUnloadForm.Source.table, label: "A table or view"),
+                    (value: RedshiftUnloadForm.Source.query, label: "A query"),
+                ])
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
             }
             if form.source == .table {
                 FieldRow("Table", width: labelWidth) {

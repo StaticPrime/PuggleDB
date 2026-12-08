@@ -109,12 +109,9 @@ struct SnowflakeFormatSheet: View {
             }
             FieldRow("Type", width: labelWidth) {
                 if form.isNew {
-                    Picker("Type", selection: Binding(get: { form.draft.settings.type }, set: { form.draft.settings.retype($0) })) {
-                        ForEach(SnowflakeFileFormatType.allCases) { type in Text(type.rawValue).tag(type) }
-                    }
+                    SegmentedPicker("Type", selection: Binding(get: { form.draft.settings.type }, set: { form.draft.settings.retype($0) }), options: SnowflakeFileFormatType.allCases) { type in type.rawValue }
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                 } else {
                     Text(form.draft.settings.type.rawValue).font(.code(12)).foregroundStyle(Theme.textSecondary)
                 }

@@ -398,12 +398,9 @@ private struct SQLServerQueryStoreOverall: View {
     var body: some View {
         let buckets = SQLServerQueryStore.buckets(model.intervals, by: model.bucket.component)
         VStack(alignment: .leading, spacing: 10) {
-            Picker("Bucket", selection: $model.bucket) {
-                ForEach(SQLServerQueryStoreTabModel.Bucket.allCases) { bucket in Text(bucket.rawValue).tag(bucket) }
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Bucket", selection: $model.bucket, options: SQLServerQueryStoreTabModel.Bucket.allCases) { bucket in bucket.rawValue }
             .labelsHidden()
-            .fixedSize()
+            .layoutPriority(1)
             if buckets.isEmpty, model.hasLoaded, !model.isLoading {
                 EmptyStateView(symbol: "chart.bar", title: "Nothing Collected", message: "Query Store has no runs in the time shown.")
             } else {
@@ -547,14 +544,13 @@ struct SQLServerQueryStoreSettingsSheet: View {
             Divider()
             VStack(alignment: .leading, spacing: 11) {
                 FieldRow("Mode", width: 150) {
-                    Picker("Mode", selection: $model.settings.mode) {
-                        Text("Off").tag(SQLServerQueryStoreSettings.Mode.off)
-                        Text("Read Only").tag(SQLServerQueryStoreSettings.Mode.readOnly)
-                        Text("Read Write").tag(SQLServerQueryStoreSettings.Mode.readWrite)
-                    }
-                    .pickerStyle(.segmented)
+                    SegmentedPicker("Mode", selection: $model.settings.mode, options: [
+                        (value: SQLServerQueryStoreSettings.Mode.off, label: "Off"),
+                        (value: SQLServerQueryStoreSettings.Mode.readOnly, label: "Read Only"),
+                        (value: SQLServerQueryStoreSettings.Mode.readWrite, label: "Read Write"),
+                    ])
                     .labelsHidden()
-                    .fixedSize()
+                    .layoutPriority(1)
                 }
                 Group {
                     FieldRow("Write to disk every", width: 150) { number($model.settings.flushIntervalMinutes, "minutes") }

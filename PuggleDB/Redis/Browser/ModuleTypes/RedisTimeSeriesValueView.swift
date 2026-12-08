@@ -24,12 +24,9 @@ private struct RedisTimeSeriesEditor: View {
         } else {
             VStack(spacing: 0) {
                 RedisModuleBar {
-                    Picker("Show", selection: $model.pane) {
-                        ForEach(RedisTimeSeriesModel.Pane.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    SegmentedPicker("Show", selection: $model.pane, options: RedisTimeSeriesModel.Pane.allCases) { $0.rawValue }
                     .labelsHidden()
-                    .fixedSize()
+                    .layoutPriority(1)
                     Spacer(minLength: 8)
                     RedisModuleEditButton(title: "Add Sample…", symbol: "plus", help: "Add a sample to the series", editor: model) {
                         RedisTimeSeriesSheets.addSample(model)

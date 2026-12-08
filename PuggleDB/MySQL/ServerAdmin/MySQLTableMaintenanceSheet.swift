@@ -233,12 +233,9 @@ struct MySQLMaintenanceSheet: View {
                     Image(systemName: "wrench.and.screwdriver").foregroundStyle(Theme.accent)
                     Text(state.title).font(.db(15, .bold)).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Picker("Operation", selection: $state.operation) {
-                        ForEach(MySQLMaintenanceState.Operation.allCases) { operation in Text(operation.rawValue).tag(operation) }
-                    }
+                    SegmentedPicker("Operation", selection: $state.operation, options: MySQLMaintenanceState.Operation.allCases) { operation in operation.rawValue }
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                     .disabled(state.isRunning)
                     .accessibilityLabel("Operation")
                 }

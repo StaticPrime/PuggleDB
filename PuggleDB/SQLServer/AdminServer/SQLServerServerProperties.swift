@@ -179,10 +179,8 @@ struct SQLServerServerPropertiesView: View {
     var body: some View {
         VStack(spacing: 0) {
             RelationalToolHeader(connection: SQLServerAdminConnectionDisplay(model.connection), tool: "Server Properties") {
-                Picker("Show", selection: $model.pane) {
-                    ForEach(SQLServerServerPropertiesModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                SegmentedPicker("Show", selection: $model.pane, options: SQLServerServerPropertiesModel.Pane.allCases) { pane in pane.rawValue }
+                .labelsHidden().fixedSize()
                 .accessibilityLabel("Server Properties pane")
                 BarButton(symbol: "arrow.clockwise", help: "Read the server’s properties again") { model.load() }
             }

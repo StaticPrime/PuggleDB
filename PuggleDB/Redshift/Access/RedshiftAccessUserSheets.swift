@@ -217,12 +217,9 @@ private struct RedshiftAccessUserFormView: View {
 
     @ViewBuilder private var passwordRows: some View {
         FieldRow("Password", width: 130) {
-            Picker("Password", selection: $state.passwordChoice) {
-                ForEach(RedshiftAccessUserForm.PasswordChoice.allCases.filter { !state.isNew || $0 != .keep }) { choice in Text(choice.rawValue).tag(choice) }
-            }
+            SegmentedPicker("Password", selection: $state.passwordChoice, options: RedshiftAccessUserForm.PasswordChoice.allCases.filter { !state.isNew || $0 != .keep }) { choice in choice.rawValue }
             .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
+            .layoutPriority(1)
             .accessibilityLabel("Password")
         }
         switch state.passwordChoice {

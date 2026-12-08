@@ -219,12 +219,9 @@ struct SQLServerBackupHistoryView: View {
             }
             RelationalToolFilterBar {
                 if !model.isAzure {
-                    Picker("Show", selection: $model.pane) {
-                        ForEach(SQLServerBackupHistoryTabModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                    }
-                    .pickerStyle(.segmented)
+                    SegmentedPicker("Show", selection: $model.pane, options: SQLServerBackupHistoryTabModel.Pane.allCases) { pane in pane.rawValue }
                     .labelsHidden()
-                    .fixedSize()
+                    .layoutPriority(1)
                 }
                 Spacer()
                 RelationalSearchField(text: $model.search, placeholder: model.pane == .backups ? "Search backups" : "Search restores")

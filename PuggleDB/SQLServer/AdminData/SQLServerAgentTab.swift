@@ -559,12 +559,9 @@ struct SQLServerAgentView: View {
                 Divider()
             }
             RelationalToolFilterBar {
-                Picker("Page", selection: $model.page) {
-                    ForEach(SQLServerAgentTabModel.Page.allCases) { page in Text(page.rawValue).tag(page) }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Page", selection: $model.page, options: SQLServerAgentTabModel.Page.allCases) { page in page.rawValue }
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 Spacer()
                 switch model.page {
                 case .jobs:

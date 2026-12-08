@@ -271,14 +271,9 @@ private struct DynamoDBConsoleResultView: View {
                         .help(error)
                 }
                 Spacer(minLength: 8)
-                Picker("Show", selection: Binding(get: { result.presentation }, set: { result.presentation = $0 })) {
-                    ForEach(DynamoDBConsoleResult.Presentation.allCases) { presentation in
-                        Text(presentation.rawValue).tag(presentation)
-                    }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Show", selection: Binding(get: { result.presentation }, set: { result.presentation = $0 }), options: DynamoDBConsoleResult.Presentation.allCases) { presentation in presentation.rawValue }
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 .help("Show the items in a grid, as a tree, as JSON, or as DynamoDB JSON with every value’s type")
                 Menu {
                     ForEach(Self.formats, id: \.self) { format in

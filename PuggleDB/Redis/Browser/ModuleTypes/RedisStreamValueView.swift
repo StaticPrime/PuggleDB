@@ -23,12 +23,9 @@ private struct RedisStreamEditor: View {
         } else {
             VStack(spacing: 0) {
                 RedisModuleBar {
-                    Picker("Show", selection: Binding(get: { model.pane }, set: { pane in Task { await model.show(pane) } })) {
-                        ForEach(RedisStreamModel.Pane.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    SegmentedPicker("Show", selection: Binding(get: { model.pane }, set: { pane in Task { await model.show(pane) } }), options: RedisStreamModel.Pane.allCases) { $0.rawValue }
                     .labelsHidden()
-                    .fixedSize()
+                    .layoutPriority(1)
                     Spacer(minLength: 8)
                     switch model.pane {
                     case .entries:
@@ -275,12 +272,9 @@ private struct RedisStreamGroupDetails: View {
     var body: some View {
         VStack(spacing: 0) {
             RedisModuleBar(height: 34) {
-                Picker("Show", selection: Binding(get: { model.groupPane }, set: { pane in Task { await model.showGroupPane(pane) } })) {
-                    ForEach(RedisStreamModel.GroupPane.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Show", selection: Binding(get: { model.groupPane }, set: { pane in Task { await model.showGroupPane(pane) } }), options: RedisStreamModel.GroupPane.allCases) { $0.rawValue }
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 .controlSize(.small)
                 if let group = model.group {
                     Text("of “\(RedisKey(group.name).text)”").font(.db(12)).foregroundStyle(Theme.textSecondary).lineLimit(1)

@@ -77,13 +77,9 @@ struct RedisTimeSeriesChart: View {
                 .accessibilityLabel("A chart of \(series.count == 1 ? "1 series" : "\(series.count) series") with \(sampleCount.formatted()) samples")
             }
             HStack(spacing: 12) {
-                Picker("Draw as", selection: $showsPoints) {
-                    Text("Lines").tag(false)
-                    Text("Points").tag(true)
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Draw as", selection: $showsPoints, options: [(value: false, label: "Lines"), (value: true, label: "Points")])
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 .controlSize(.small)
                 Toggle("Steps", isOn: $drawsSteps).disabled(showsPoints)
                     .help("Draw each value until the next sample, rather than a line between them")

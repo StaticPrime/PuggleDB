@@ -23,12 +23,9 @@ private struct RedisVectorSetEditor: View {
         } else {
             VStack(spacing: 0) {
                 RedisModuleBar {
-                    Picker("Show", selection: $model.pane) {
-                        ForEach(RedisVectorSetModel.Pane.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    SegmentedPicker("Show", selection: $model.pane, options: RedisVectorSetModel.Pane.allCases) { $0.rawValue }
                     .labelsHidden()
-                    .fixedSize()
+                    .layoutPriority(1)
                     Spacer(minLength: 8)
                     RedisModuleEditButton(title: "Add Element…", symbol: "plus", help: "Add an element to the set", editor: model) {
                         RedisVectorSetSheets.addElement(model)
@@ -203,12 +200,9 @@ private struct RedisVectorSetSearch: View {
     private var form: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Picker("Search", selection: $model.searchMode) {
-                    ForEach(RedisVectorSetModel.SearchMode.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Search", selection: $model.searchMode, options: RedisVectorSetModel.SearchMode.allCases) { $0.rawValue }
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 switch model.searchMode {
                 case .element:
                     TextField("Element", text: $model.searchElement, prompt: Text("The element’s name"))

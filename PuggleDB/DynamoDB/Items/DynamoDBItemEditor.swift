@@ -126,14 +126,9 @@ struct DynamoDBItemEditorView: View {
             HStack(spacing: 10) {
                 Text(state.title).font(.db(14, .bold))
                 Spacer()
-                Picker("Format", selection: Binding(get: { state.format }, set: { state.setFormat($0) })) {
-                    ForEach(DynamoDBItemEditorState.Format.allCases) { format in
-                        Text(format.title).tag(format)
-                    }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Format", selection: Binding(get: { state.format }, set: { state.setFormat($0) }), options: DynamoDBItemEditorState.Format.allCases) { format in format.title }
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 .disabled(!state.allowsPlain && state.format == .dynamoDB)
                 .help(state.allowsPlain ? "Show the item as DynamoDB JSON, which keeps every type, or as plain JSON"
                       : "Plain JSON can’t keep sets or binary values, so this item stays in DynamoDB JSON")
@@ -275,12 +270,8 @@ struct DynamoDBValueSheetView: View {
                         .frame(minHeight: 140)
                         .overlay(RoundedRectangle(cornerRadius: 4).stroke(Theme.divider))
                 } else if state.type == .bool {
-                    Picker("Value", selection: $state.text) {
-                        Text("true").tag("true")
-                        Text("false").tag("false")
-                    }
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    SegmentedPicker("Value", selection: $state.text, options: [(value: "true", label: "true"), (value: "false", label: "false")])
+                    .layoutPriority(1)
                 } else {
                     TextField("Value", text: $state.text)
                         .textFieldStyle(.roundedBorder)

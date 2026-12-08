@@ -125,13 +125,12 @@ private struct DynamoDBRequestBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Picker("Operation", selection: Binding(get: { model.request.operation }, set: { model.setOperation($0) })) {
-                    Text("Query").tag(DynamoDBSavedRequest.Operation.query)
-                    Text("Scan").tag(DynamoDBSavedRequest.Operation.scan)
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Operation", selection: Binding(get: { model.request.operation }, set: { model.setOperation($0) }), options: [
+                    (value: DynamoDBSavedRequest.Operation.query, label: "Query"),
+                    (value: DynamoDBSavedRequest.Operation.scan, label: "Scan"),
+                ])
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 .help("Query reads one partition by its key; Scan reads everything")
                 Picker("Read", selection: Binding(get: { model.request.indexName ?? "" }, set: { model.setIndex($0.isEmpty ? nil : $0) })) {
                     Text("Table").tag("")
@@ -521,13 +520,12 @@ private struct DynamoDBResultsContent: View {
             case .json:
                 DynamoDBItemsJSONView(source: model, plain: plainJSON)
                     .overlay(alignment: .topTrailing) {
-                        Picker("JSON", selection: $plainJSON) {
-                            Text("DynamoDB JSON").tag(false)
-                            Text("Plain JSON").tag(true)
-                        }
-                        .pickerStyle(.segmented)
+                        SegmentedPicker("JSON", selection: $plainJSON, options: [
+                            (value: false, label: "DynamoDB JSON"),
+                            (value: true, label: "Plain JSON"),
+                        ])
                         .labelsHidden()
-                        .fixedSize()
+                        .layoutPriority(1)
                         .controlSize(.small)
                         .padding(8)
                         .help("Plain JSON leaves out the types: sets show as lists, numbers as numbers, binary as base64")
@@ -617,13 +615,12 @@ private struct DynamoDBChangesBar: View {
                     .help("Each marked item says why")
             }
             Spacer()
-            Picker("Submit as", selection: Binding(get: { model.submitMode }, set: { model.submitMode = $0 })) {
-                Text("Transaction").tag(DynamoDBSubmitMode.transaction)
-                Text("Batches").tag(DynamoDBSubmitMode.batch)
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Submit as", selection: Binding(get: { model.submitMode }, set: { model.submitMode = $0 }), options: [
+                (value: DynamoDBSubmitMode.transaction, label: "Transaction"),
+                (value: DynamoDBSubmitMode.batch, label: "Batches"),
+            ])
             .labelsHidden()
-            .fixedSize()
+            .layoutPriority(1)
             .help("A transaction writes every change or none (at most 100). Batches write 25 at a time, without conditions.")
             if model.submitMode == .transaction {
                 Toggle("Only if unchanged", isOn: Binding(get: { model.onlyIfUnchanged }, set: { model.onlyIfUnchanged = $0 }))

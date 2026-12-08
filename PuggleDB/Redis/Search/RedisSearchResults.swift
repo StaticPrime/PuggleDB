@@ -108,13 +108,10 @@ struct RedisSearchCardView: View {
             }
             Spacer(minLength: 6)
             if card.views.count > 1, !card.isCollapsed {
-                Picker("View", selection: Binding(get: { card.view }, set: { card.chosenView = $0 })) {
-                    ForEach(card.views, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("View", selection: Binding(get: { card.view }, set: { card.chosenView = $0 }), options: card.views) { $0.rawValue }
                 .labelsHidden()
                 .controlSize(.small)
-                .fixedSize()
+                .layoutPriority(1)
                 .help("How the result is shown")
             }
             Menu {

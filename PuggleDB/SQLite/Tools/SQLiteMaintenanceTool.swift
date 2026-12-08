@@ -415,11 +415,8 @@ struct SQLiteMaintenanceView: View {
     private var copies: some View {
         SQLiteToolSection(title: "Back Up", subtitle: "a copy of the database in another file") {
             HStack(spacing: 8) {
-                Picker("Copy with", selection: $model.backupMethod) {
-                    ForEach(SQLiteBackup.Method.allCases) { Text($0.displayName).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .fixedSize()
+                SegmentedPicker("Copy with", selection: $model.backupMethod, options: SQLiteBackup.Method.allCases) { $0.displayName }
+                .layoutPriority(1)
                 Button("Back Up…") { model.chooseBackup() }
                     .disabled(model.isRunning)
                 Button("Save as Task…") { model.chooseBackupTaskFolder() }

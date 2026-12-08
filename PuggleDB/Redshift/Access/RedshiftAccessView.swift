@@ -60,12 +60,9 @@ struct RedshiftAccessView: View {
 
     private var filterBar: some View {
         RelationalToolFilterBar {
-            Picker("Show", selection: $model.pane) {
-                ForEach(RedshiftAccessModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-            }
+            SegmentedPicker("Show", selection: $model.pane, options: RedshiftAccessModel.Pane.allCases) { pane in pane.rawValue }
             .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
+            .layoutPriority(1)
             .accessibilityLabel("Which list")
             RelationalSearchField(text: $model.search, placeholder: "Search " + model.pane.rawValue.lowercased(), width: 170)
             Spacer()
@@ -104,12 +101,9 @@ struct RedshiftAccessView: View {
         if let grantee = model.selectedGrantee {
             VStack(spacing: 0) {
                 HStack {
-                    Picker("Show", selection: $model.detailPane) {
-                        ForEach(RedshiftAccessModel.DetailPane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                    }
+                    SegmentedPicker("Show", selection: $model.detailPane, options: RedshiftAccessModel.DetailPane.allCases) { pane in pane.rawValue }
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                     .accessibilityLabel("What to show of \(grantee.displayName)")
                     Spacer()
                 }

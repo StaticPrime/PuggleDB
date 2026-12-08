@@ -570,11 +570,8 @@ private struct RedisExportKeysView: View {
     private var formatSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle("Format")
-            Picker("Format", selection: $state.format) {
-                ForEach(RedisExportKeysState.FormatKind.allCases) { kind in Text(kind.rawValue).tag(kind) }
-            }
+            SegmentedPicker("Format", selection: $state.format, options: RedisExportKeysState.FormatKind.allCases) { kind in kind.rawValue }
             .labelsHidden()
-            .pickerStyle(.segmented)
             Text(state.formatExplanation)
                 .font(.db(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
             switch state.format {

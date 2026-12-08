@@ -102,15 +102,10 @@ struct RedisWorkbenchCardHeader: View {
             }
             Spacer(minLength: 8)
             if (card.isExpanded || isFullScreen), card.choice.views.count > 1 {
-                Picker("View", selection: Binding(get: { card.view }, set: { model.show($0, in: card) })) {
-                    ForEach(card.choice.views, id: \.self) { view in
-                        Text(view.displayName).tag(view)
-                    }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("View", selection: Binding(get: { card.view }, set: { model.show($0, in: card) }), options: card.choice.views) { view in view.displayName }
                 .labelsHidden()
                 .controlSize(.small)
-                .fixedSize()
+                .layoutPriority(1)
                 .help("How to show the result")
             }
             Text(meta)

@@ -345,11 +345,8 @@ struct RedisTaskEditor: View {
     private var formatSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionTitle("Format")
-            Picker("Format", selection: $state.format) {
-                ForEach(RedisExportKeysState.FormatKind.allCases) { kind in Text(kind.rawValue).tag(kind) }
-            }
+            SegmentedPicker("Format", selection: $state.format, options: RedisExportKeysState.FormatKind.allCases) { kind in kind.rawValue }
             .labelsHidden()
-            .pickerStyle(.segmented)
             switch state.format {
             case .keyFile:
                 Toggle("Streams’ consumer groups, with their consumers and pending entries", isOn: $state.includesStreamGroups)
@@ -374,12 +371,11 @@ struct RedisTaskEditor: View {
                 Button("Choose…") { state.chooseLocation() }
             }
             if state.kind == .importing {
-                Picker("Read as", selection: $state.importFormat) {
-                    Text("Key File").tag(RedisImportFormat.jsonLines)
-                    Text("Commands").tag(RedisImportFormat.commands)
-                }
-                .pickerStyle(.segmented)
-                .fixedSize()
+                SegmentedPicker("Read as", selection: $state.importFormat, options: [
+                    (value: RedisImportFormat.jsonLines, label: "Key File"),
+                    (value: RedisImportFormat.commands, label: "Commands"),
+                ])
+                .layoutPriority(1)
             }
             if state.kind == .export {
                 Toggle("Each run writes a file of its own, with the date in its name", isOn: $state.datesFileNames)

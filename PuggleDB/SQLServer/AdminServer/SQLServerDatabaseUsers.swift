@@ -204,10 +204,8 @@ struct SQLServerDatabaseUsersView: View {
     var body: some View {
         VStack(spacing: 0) {
             RelationalToolHeader(connection: SQLServerAdminConnectionDisplay(model.connection), database: model.database, tool: "Users and Roles") {
-                Picker("Show", selection: Binding(get: { model.pane }, set: { model.show($0) })) {
-                    ForEach(SQLServerDatabaseUsersModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                SegmentedPicker("Show", selection: Binding(get: { model.pane }, set: { model.show($0) }), options: SQLServerDatabaseUsersModel.Pane.allCases) { pane in pane.rawValue }
+                .labelsHidden().fixedSize()
                 .accessibilityLabel("Users and Roles pane")
             }
             Divider()

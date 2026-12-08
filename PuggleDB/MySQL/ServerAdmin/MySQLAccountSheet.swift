@@ -463,11 +463,8 @@ struct MySQLAccountSheet: View {
                     Image(systemName: state.isRole ? "person.2.fill" : "person.fill").foregroundStyle(Theme.accent)
                     Text(state.title).font(.db(15, .bold)).lineLimit(1).truncationMode(.middle)
                 }
-                Picker("Section", selection: $state.section) {
-                    ForEach(state.sections) { section in Text(section.rawValue).tag(section) }
-                }
+                SegmentedPicker("Section", selection: $state.section, options: state.sections) { section in section.rawValue }
                 .labelsHidden()
-                .pickerStyle(.segmented)
                 .accessibilityLabel("Account sheet section")
                 ScrollView {
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {

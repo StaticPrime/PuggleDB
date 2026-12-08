@@ -23,12 +23,9 @@ private struct RedisProbabilisticEditor: View {
         } else {
             VStack(spacing: 0) {
                 RedisModuleBar {
-                    Picker("Action", selection: $model.action) {
-                        ForEach(model.actions) { Text(title(of: $0)).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    SegmentedPicker("Action", selection: $model.action, options: model.actions) { title(of: $0) }
                     .labelsHidden()
-                    .fixedSize()
+                    .layoutPriority(1)
                     Spacer(minLength: 8)
                     BarButton(symbol: "arrow.clockwise", help: "Read the \(model.kind.noun) again") { Task { await model.reload() } }
                 }

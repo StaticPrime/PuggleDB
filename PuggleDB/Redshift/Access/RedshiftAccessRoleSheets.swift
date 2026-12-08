@@ -468,12 +468,9 @@ private struct RedshiftAccessAssumeRoleFormView: View {
                             problem: state.problem, width: 560) {
             FieldRow("IAM roles", width: 90) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Picker("Which", selection: $state.which) {
-                        ForEach(RedshiftAccessAssumeRoleForm.Which.allCases) { which in Text(which.rawValue).tag(which) }
-                    }
+                    SegmentedPicker("Which", selection: $state.which, options: RedshiftAccessAssumeRoleForm.Which.allCases) { which in which.rawValue }
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                     .accessibilityLabel("Which IAM roles")
                     if state.which == .named {
                         TextEditor(text: $state.arns).font(.code(11.5)).frame(height: 60)

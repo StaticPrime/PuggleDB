@@ -294,10 +294,8 @@ struct SQLServerSecurityView: View {
     var body: some View {
         VStack(spacing: 0) {
             RelationalToolHeader(connection: SQLServerAdminConnectionDisplay(model.connection), tool: "Security") {
-                Picker("Show", selection: Binding(get: { model.pane }, set: { model.show($0) })) {
-                    ForEach(SQLServerSecurityModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                SegmentedPicker("Show", selection: Binding(get: { model.pane }, set: { model.show($0) }), options: SQLServerSecurityModel.Pane.allCases) { pane in pane.rawValue }
+                .labelsHidden().fixedSize()
                 .accessibilityLabel("Security pane")
             }
             Divider()

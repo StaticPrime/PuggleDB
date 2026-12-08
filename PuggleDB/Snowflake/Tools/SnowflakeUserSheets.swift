@@ -404,12 +404,9 @@ private struct SnowflakeUserKeyView: View {
         RelationalFormSheet(title: "Set \(state.user.name)’s Public Key", subtitle: "Paste the public key (often rsa_key.pub), never the private one.",
                             flow: flow, syntax: syntax, problem: state.problem, width: 560) {
             FieldRow("Slot", width: 70) {
-                Picker("Slot", selection: $state.slot) {
-                    ForEach(SnowflakeUserKeySlot.allCases) { slot in Text(slot.title).tag(slot) }
-                }
+                SegmentedPicker("Slot", selection: $state.slot, options: SnowflakeUserKeySlot.allCases) { slot in slot.title }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 .accessibilityLabel("Key slot")
             }
             FieldRow("Key", width: 70) {

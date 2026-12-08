@@ -444,12 +444,10 @@ struct MySQLServerPollingControls: View {
             Label(reason, systemImage: "pause.circle").foregroundStyle(Theme.textTertiary).lineLimit(1)
         }
         Text("Refresh every").foregroundStyle(Theme.textTertiary)
-        Picker("Refresh every", selection: $polling.interval) {
-            ForEach(MySQLServerPolling.intervals, id: \.self) { seconds in Text("\(Int(seconds)) s").tag(seconds) }
-        }
+        SegmentedPicker("Refresh every", selection: $polling.interval, options: MySQLServerPolling.intervals) { seconds in "\(Int(seconds)) s" }
         .labelsHidden()
         .controlSize(.small)
-        .fixedSize()
+        .layoutPriority(1)
         .help(polling.lastRefresh.map { "Last refreshed at \($0.formatted(date: .omitted, time: .standard))" } ?? "How often PuggleDB asks the server")
         BarButton(title: polling.isPaused ? "Resume" : "Pause", symbol: polling.isPaused ? "play.fill" : "pause.fill",
                   help: polling.isPaused ? "Resume refreshing" : "Pause refreshing") { polling.isPaused.toggle() }
@@ -466,7 +464,7 @@ struct MySQLServerPanePicker<Pane: Hashable & Identifiable & CaseIterable & RawR
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            picker.pickerStyle(.segmented).fixedSize()
+            picker.fixedSize()
             picker.pickerStyle(.menu).fixedSize()
         }
     }

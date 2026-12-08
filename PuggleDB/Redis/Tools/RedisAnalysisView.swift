@@ -473,14 +473,11 @@ private struct RedisAnalysisNamespacesCard: View {
         RedisReportCard(title: "Top Namespaces", subtitle: "The \(RedisAnalysisReport.topLimit) biggest, split at “\(report.delimiter)”") {
             HStack(spacing: 10) {
                 if report.canExtrapolate { RedisExtrapolationToggle(isOn: $model.extrapolatesNamespaces) }
-                Picker("Rank", selection: Binding(get: { model.namespaceOrder }, set: { order in
+                SegmentedPicker("Rank", selection: Binding(get: { model.namespaceOrder }, set: { order in
                     model.namespaceOrder = order
                     sortOrder = [order == .memory ? KeyPathComparator(\RedisNamespaceRow.memory, order: .reverse)
                                     : KeyPathComparator(\RedisNamespaceRow.keys, order: .reverse)]
-                })) {
-                    ForEach(RedisAnalysisModel.NamespaceOrder.allCases) { order in Text(order.title).tag(order) }
-                }
-                .pickerStyle(.segmented)
+                }), options: RedisAnalysisModel.NamespaceOrder.allCases) { order in order.title }
                 .labelsHidden()
                 .fixedSize()
                 .disabled(!report.memoryMeasured)
@@ -610,14 +607,11 @@ private struct RedisAnalysisTopKeysCard: View {
         let rows = source.map(RedisTopKeyRow.init).sorted(using: sortOrder)
         RedisReportCard(title: rows.count >= RedisAnalysisReport.topLimit ? "Top \(RedisAnalysisReport.topLimit) Keys" : "Top Keys",
                         subtitle: "Real keys from the sample") {
-            Picker("Rank", selection: Binding(get: { model.topKeyOrder }, set: { order in
+            SegmentedPicker("Rank", selection: Binding(get: { model.topKeyOrder }, set: { order in
                 model.topKeyOrder = order
                 sortOrder = [order == .memory ? KeyPathComparator(\RedisTopKeyRow.memory, order: .reverse)
                                 : KeyPathComparator(\RedisTopKeyRow.length, order: .reverse)]
-            })) {
-                ForEach(RedisAnalysisModel.TopKeyOrder.allCases) { order in Text(order.title).tag(order) }
-            }
-            .pickerStyle(.segmented)
+            }), options: RedisAnalysisModel.TopKeyOrder.allCases) { order in order.title }
             .labelsHidden()
             .fixedSize()
             .disabled(!report.memoryMeasured)
@@ -719,12 +713,9 @@ private struct RedisAnalysisExpiryCard: View {
                     .toggleStyle(.checkbox)
                     .font(.db(11))
                     .help("Show the keys that never expire, set apart")
-                Picker("Count", selection: $model.expiryMeasure) {
-                    ForEach(RedisAnalysisModel.ExpiryMeasure.allCases) { measure in Text(measure.title).tag(measure) }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Count", selection: $model.expiryMeasure, options: RedisAnalysisModel.ExpiryMeasure.allCases) { measure in measure.title }
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 .disabled(!report.memoryMeasured)
             }
         } content: {

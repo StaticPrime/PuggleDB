@@ -110,12 +110,9 @@ private struct RedisClusterChart: View {
             RedisClusterBar(address: shard.primary.address, value: value(shard.primary.stats))
         }
         RedisReportCard(title: "Primaries", subtitle: "Compared by \(model.measure.title.lowercased())") {
-            Picker("Compare", selection: $model.measure) {
-                ForEach(RedisClusterModel.Measure.allCases) { measure in Text(measure.title).tag(measure) }
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Compare", selection: $model.measure, options: RedisClusterModel.Measure.allCases) { measure in measure.title }
             .labelsHidden()
-            .fixedSize()
+            .layoutPriority(1)
         } content: {
             Chart(bars) { bar in
                 BarMark(x: .value(model.measure.title, bar.value), y: .value("Primary", bar.address), height: .fixed(14))

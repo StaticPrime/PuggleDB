@@ -312,12 +312,9 @@ private struct PostgresColumnFormView: View {
                 if form.original == nil {
                     GridRow {
                         label("Identity")
-                        Picker("Identity", selection: $form.identity) {
-                            ForEach(PostgresChangeSQL.Column.Identity.allCases, id: \.self) { identity in Text(identity.title).tag(identity) }
-                        }
+                        SegmentedPicker("Identity", selection: $form.identity, options: PostgresChangeSQL.Column.Identity.allCases) { identity in identity.title }
                         .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .fixedSize()
+                        .layoutPriority(1)
                         .help("Numbers the rows by itself: Always refuses values you give it, By Default takes them")
                     }
                 }

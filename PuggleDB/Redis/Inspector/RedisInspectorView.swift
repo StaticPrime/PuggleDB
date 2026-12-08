@@ -9,12 +9,7 @@ struct RedisInspectorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Pane", selection: $inspector.pane) {
-                ForEach(RedisInspectorModel.Pane.allCases) { pane in
-                    Text(pane.title).tag(pane)
-                }
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Pane", selection: $inspector.pane, options: RedisInspectorModel.Pane.allCases) { pane in pane.title }
             .labelsHidden()
             .padding(.horizontal, 12)
             .padding(.vertical, 8)

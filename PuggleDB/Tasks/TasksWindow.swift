@@ -586,10 +586,7 @@ private struct ScheduleEditor: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Schedule “\(state.task.name)”").font(.db(15, .bold))
             Toggle("Run this task by itself", isOn: $state.isEnabled).toggleStyle(.checkbox)
-            Picker("Runs", selection: $state.kind) {
-                ForEach(ScheduleEditorState.Kind.allCases) { kind in Text(kind.rawValue).tag(kind) }
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Runs", selection: $state.kind, options: ScheduleEditorState.Kind.allCases) { kind in kind.rawValue }
             .disabled(!state.isEnabled)
             Group {
                 switch state.kind {

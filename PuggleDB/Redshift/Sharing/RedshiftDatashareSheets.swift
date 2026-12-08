@@ -293,10 +293,8 @@ struct RedshiftDatashareConsumerFields: View {
 
     var body: some View {
         FieldRow("Grant to", width: labelWidth) {
-            Picker("Consumer", selection: $kind) {
-                ForEach(RedshiftDatashareConsumerKind.allCases) { kind in Text(kind.title).tag(kind) }
-            }
-            .labelsHidden().pickerStyle(.segmented).fixedSize()
+            SegmentedPicker("Consumer", selection: $kind, options: RedshiftDatashareConsumerKind.allCases) { kind in kind.title }
+            .labelsHidden().fixedSize()
         }
         FieldRow(kind == .namespace ? "Namespace" : "Account", width: labelWidth) {
             VStack(alignment: .leading, spacing: 4) {

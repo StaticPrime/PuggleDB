@@ -140,12 +140,11 @@ private struct DynamoDBKeyEditor: View {
             ForEach(Array(keys.sort.enumerated()), id: \.element.name) { offset, key in
                 SortKeyRow(key: key, isLast: offset == keys.sort.count - 1, model: model)
             }
-            Picker("Order", selection: Binding(get: { model.request.scanIndexForward }, set: { model.setDescending(!$0) })) {
-                Text("Ascending").tag(true)
-                Text("Descending").tag(false)
-            }
-            .pickerStyle(.segmented)
-            .fixedSize()
+            SegmentedPicker("Order", selection: Binding(get: { model.request.scanIndexForward }, set: { model.setDescending(!$0) }), options: [
+                (value: true, label: "Ascending"),
+                (value: false, label: "Descending"),
+            ])
+            .layoutPriority(1)
             .help("The order a Query returns items in, by the sort key")
             DynamoDBDropZone(text: "Drop a key attribute’s value here", isTargeted: isTargeted)
                 .onDrop(of: [.queryPart], delegate: DynamoDBBuilderDropDelegate(model: model, target: .key, isTargeted: $isTargeted))
@@ -399,13 +398,9 @@ private struct DynamoDBRowValues: View {
                 EmptyView()
             case .one, .list:
                 if row.valueType == .bool, row.op.arity == .one {
-                    Picker("Value", selection: value(0)) {
-                        Text("true").tag("true")
-                        Text("false").tag("false")
-                    }
+                    SegmentedPicker("Value", selection: value(0), options: [(value: "true", label: "true"), (value: "false", label: "false")])
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                 } else if row.valueType == .null, !row.op.testsType {
                     Text("null").font(.code(12)).foregroundStyle(Theme.textTertiary)
                 } else {

@@ -294,10 +294,8 @@ struct SQLiteTaskEditor: View {
             TextField("main", text: $state.database).textFieldStyle(.roundedBorder).frame(width: 180)
         }
         FormRow(label: "Copy with:") {
-            Picker("Copy with", selection: $state.method) {
-                ForEach(SQLiteBackup.Method.allCases) { Text($0.displayName).tag($0) }
-            }
-            .labelsHidden().pickerStyle(.segmented).fixedSize()
+            SegmentedPicker("Copy with", selection: $state.method, options: SQLiteBackup.Method.allCases) { $0.displayName }
+            .labelsHidden().fixedSize()
         }
         FormRow(label: "File name:") {
             TextField("backup.sqlite", text: $state.fileName).textFieldStyle(.roundedBorder).frame(width: 260)

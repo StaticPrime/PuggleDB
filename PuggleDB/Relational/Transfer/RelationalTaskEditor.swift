@@ -642,11 +642,8 @@ private struct RelationalExportTaskFields: View {
         }
         VStack(alignment: .leading, spacing: 8) {
             SectionTitle("Format")
-            Picker("Format", selection: $state.format) {
-                ForEach(RelationalExportFormatKind.allCases) { kind in Text(kind.rawValue).tag(kind) }
-            }
+            SegmentedPicker("Format", selection: $state.format, options: RelationalExportFormatKind.allCases) { kind in kind.rawValue }
             .labelsHidden()
-            .pickerStyle(.segmented)
             switch state.format {
             case .csv, .tsv:
                 if state.format == .csv {
@@ -691,11 +688,8 @@ private struct RelationalImportTaskFields: View {
     var body: some View {
         RelationalTaskLocationRow(state: state, title: "File")
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Read as", selection: $state.importKind) {
-                ForEach(RelationalImportState.Kind.allCases) { kind in Text(kind.rawValue).tag(kind) }
-            }
-            .pickerStyle(.segmented)
-            .fixedSize()
+            SegmentedPicker("Read as", selection: $state.importKind, options: RelationalImportState.Kind.allCases) { kind in kind.rawValue }
+            .layoutPriority(1)
             if state.importKind == .csv {
                 Picker("Delimiter", selection: $state.importDelimiter) {
                     Text("Find it").tag("")

@@ -237,12 +237,9 @@ private struct RedshiftAccessDefaultsFormView: View {
                 TextField("Every schema", text: $state.schema).textFieldStyle(.roundedBorder).font(.code(12)).accessibilityLabel("Schema")
             }
             FieldRow("Objects", width: 90) {
-                Picker("Objects", selection: $state.kind) {
-                    ForEach(RedshiftDefaultObjectKind.allCases) { kind in Text(kind.title).tag(kind) }
-                }
+                SegmentedPicker("Objects", selection: $state.kind, options: RedshiftDefaultObjectKind.allCases) { kind in kind.title }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 .accessibilityLabel("Kind of objects")
             }
             FieldRow("Get", width: 90) {

@@ -278,12 +278,9 @@ private struct FieldDetail: View {
         if !stats.byHour.isEmpty {
             chartCard("When") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Picker("By", selection: $dates) {
-                        ForEach(DatePart.allCases) { part in Text("By \(part.rawValue)").tag(part) }
-                    }
+                    SegmentedPicker("By", selection: $dates, options: DatePart.allCases) { part in "By \(part.rawValue)" }
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                     Chart(datePoints(stats), id: \.0) { point in
                         BarMark(x: .value("When", point.0), y: .value("Values", point.1)).foregroundStyle(Theme.accent)
                     }

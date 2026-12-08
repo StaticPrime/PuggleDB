@@ -10,14 +10,9 @@ struct RedshiftHealthView: View {
     var body: some View {
         VStack(spacing: 0) {
             RelationalToolHeader(connection: RelationalStructureDisplay(model.connection), database: model.database, tool: "Table Health") {
-                Picker("Pane", selection: $model.pane) {
-                    ForEach(RedshiftHealthModel.Pane.allCases) { pane in
-                        Text(pane.title).tag(pane)
-                    }
-                }
+                SegmentedPicker("Pane", selection: $model.pane, options: RedshiftHealthModel.Pane.allCases) { pane in pane.title }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 BarButton(symbol: "arrow.clockwise", help: model.refreshHelp) { model.refresh() }
             }
             Divider()

@@ -231,18 +231,14 @@ struct MySQLTriggerView: View {
                     .accessibilityLabel("Trigger name")
             }
             FieldRow("Runs", width: 84) {
-                Picker("Runs", selection: $form.timing) {
-                    ForEach(MySQLTriggerForm.timings, id: \.self) { Text($0.capitalized).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                SegmentedPicker("Runs", selection: $form.timing, options: MySQLTriggerForm.timings) { $0.capitalized }
+                .labelsHidden().fixedSize()
                 .accessibilityLabel("Runs before or after")
             }
             FieldRow("Each row’s", width: 84) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Picker("Each row’s", selection: $form.event) {
-                        ForEach(MySQLTriggerForm.events, id: \.self) { Text($0.capitalized).tag($0) }
-                    }
-                    .labelsHidden().pickerStyle(.segmented).fixedSize()
+                    SegmentedPicker("Each row’s", selection: $form.event, options: MySQLTriggerForm.events) { $0.capitalized }
+                    .labelsHidden().fixedSize()
                     .accessibilityLabel("Each row’s")
                     Text(form.rowHelp).font(.db(11)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                 }

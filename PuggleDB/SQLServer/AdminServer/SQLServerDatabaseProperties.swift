@@ -296,10 +296,8 @@ struct SQLServerDatabasePropertiesView: View {
     var body: some View {
         VStack(spacing: 0) {
             RelationalToolHeader(connection: SQLServerAdminConnectionDisplay(model.connection), database: model.database, tool: "Database Properties") {
-                Picker("Show", selection: $model.pane) {
-                    ForEach(SQLServerDatabasePropertiesModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                SegmentedPicker("Show", selection: $model.pane, options: SQLServerDatabasePropertiesModel.Pane.allCases) { pane in pane.rawValue }
+                .labelsHidden().fixedSize()
                 .accessibilityLabel("Database Properties pane")
                 BarButton(symbol: "arrow.clockwise", help: "Read the database’s properties again") { model.refresh() }
             }
@@ -623,7 +621,7 @@ struct SQLServerFileSheet: View {
             SQLServerFormRow(label: "Logical name") { TextField("Name", text: $name).textFieldStyle(.roundedBorder) }
             if existing == nil {
                 SQLServerFormRow(label: "Kind") {
-                    Picker("Kind", selection: $isLog) { Text("Data").tag(false); Text("Log").tag(true) }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    SegmentedPicker("Kind", selection: $isLog, options: [(value: false, label: "Data"), (value: true, label: "Log")]).labelsHidden().fixedSize()
                 }
                 if !isLog {
                     SQLServerFormRow(label: "Filegroup") {

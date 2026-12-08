@@ -17,10 +17,7 @@ struct SQLServerRestoreSheet: View {
             .padding(.horizontal, 18)
             .padding(.top, 16)
             .padding(.bottom, 10)
-            Picker("Page", selection: $model.page) {
-                ForEach(SQLServerRestoreSheetModel.Page.allCases) { page in Text(page.rawValue).tag(page) }
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Page", selection: $model.page, options: SQLServerRestoreSheetModel.Page.allCases) { page in page.rawValue }
             .labelsHidden()
             .padding(.horizontal, 18)
             .padding(.bottom, 10)

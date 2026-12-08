@@ -10,14 +10,13 @@ struct ProfilerView: View {
     var body: some View {
         VStack(spacing: 0) {
             ToolHeader(connection: model.connection, database: model.database, tool: "Query Profiler") {
-                Picker("Profiler", selection: $model.level) {
-                    Text("Off").tag(ProfilerModel.Level.off)
-                    Text("Slow Operations").tag(ProfilerModel.Level.slow)
-                    Text("Every Operation").tag(ProfilerModel.Level.all)
-                }
+                SegmentedPicker("Profiler", selection: $model.level, options: [
+                    (value: ProfilerModel.Level.off, label: "Off"),
+                    (value: ProfilerModel.Level.slow, label: "Slow Operations"),
+                    (value: ProfilerModel.Level.all, label: "Every Operation"),
+                ])
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 .disabled(model.isReadOnly)
                 .onChange(of: model.level) { old, new in if model.status.map({ $0.level != new.rawValue }) ?? true, old != new { model.applyLevel() } }
                 if model.level == .slow {

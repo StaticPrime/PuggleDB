@@ -63,14 +63,13 @@ struct RedisSearchBuilderSearchOptions: View {
                     .fixedSize()
                     .help("Only SORTABLE fields (and the vector search’s distance) are offered")
                     if options.sortBy != nil {
-                        Picker("Order", selection: Binding(get: { options.sortBy?.ascending ?? true }, set: { ascending in
+                        SegmentedPicker("Order", selection: Binding(get: { options.sortBy?.ascending ?? true }, set: { ascending in
                             change("Change Sort") { $0.sortBy?.ascending = ascending }
-                        })) {
-                            Text("Ascending").tag(true)
-                            Text("Descending").tag(false)
-                        }
+                        }), options: [
+                            (value: true, label: "Ascending"),
+                            (value: false, label: "Descending"),
+                        ])
                         .labelsHidden()
-                        .pickerStyle(.segmented)
                         .controlSize(.small)
                         .fixedSize()
                     }
@@ -124,13 +123,10 @@ struct RedisSearchBuilderSearchOptions: View {
                     }
                     row("Dialect") {
                         HStack(spacing: 6) {
-                            Picker("Dialect", selection: Binding(get: { options.dialect }, set: { value in change { $0.dialect = value } })) {
-                                ForEach(1...4, id: \.self) { Text("\($0)").tag($0) }
-                            }
+                            SegmentedPicker("Dialect", selection: Binding(get: { options.dialect }, set: { value in change { $0.dialect = value } }), options: 1...4) { "\($0)" }
                             .labelsHidden()
-                            .pickerStyle(.segmented)
                             .controlSize(.small)
-                            .fixedSize()
+                            .layoutPriority(1)
                             if model.builder.effectiveDialect != options.dialect {
                                 Text("written as \(model.builder.effectiveDialect)").font(.db(10.5)).foregroundStyle(Theme.textTertiary)
                             }

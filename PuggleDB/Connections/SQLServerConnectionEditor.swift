@@ -866,12 +866,9 @@ struct SQLServerConnectionEditorView: View {
                                    tagSuggestions: ConnectionTagInput.suggestions(from: editor.app.library.connections, excluding: editor.draft.profile.id),
                                    namePlaceholder: editor.suggestedName ?? "Connection name")
             Divider()
-            Picker("Settings", selection: $editor.tab) {
-                ForEach(SQLServerConnectionEditorState.Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Settings", selection: $editor.tab, options: SQLServerConnectionEditorState.Tab.allCases) { tab in tab.rawValue }
             .labelsHidden()
-            .fixedSize()
+            .layoutPriority(1)
             .padding(.vertical, 10)
             ScrollView {
                 Group {

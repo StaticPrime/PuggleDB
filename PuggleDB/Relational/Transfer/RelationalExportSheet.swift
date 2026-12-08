@@ -617,11 +617,8 @@ private struct RelationalExportView: View {
     @ViewBuilder private var formatSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle("Format")
-            Picker("Format", selection: $state.format) {
-                ForEach(RelationalExportFormatKind.allCases) { kind in Text(kind.rawValue).tag(kind) }
-            }
+            SegmentedPicker("Format", selection: $state.format, options: RelationalExportFormatKind.allCases) { kind in kind.rawValue }
             .labelsHidden()
-            .pickerStyle(.segmented)
             .onChange(of: state.format) { _, _ in state.formatChanged() }
             switch state.format {
             case .csv, .tsv:

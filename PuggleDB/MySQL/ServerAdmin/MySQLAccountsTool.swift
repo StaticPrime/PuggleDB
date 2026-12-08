@@ -301,12 +301,9 @@ struct MySQLAccountsView: View {
             RelationalToolHeader(connection: MySQLServerConnectionDisplay(model.connection), tool: "Accounts and Roles") { EmptyView() }
             Divider()
             RelationalToolFilterBar {
-                Picker("Show", selection: $model.filter) {
-                    ForEach(MySQLAccountsModel.Filter.allCases) { filter in Text(filter.rawValue).tag(filter) }
-                }
+                SegmentedPicker("Show", selection: $model.filter, options: MySQLAccountsModel.Filter.allCases) { filter in filter.rawValue }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 .accessibilityLabel("Which accounts")
                 RelationalSearchField(text: $model.search, placeholder: "Search accounts", width: 170)
                 Toggle(model.reservedTitle, isOn: $model.showsReserved)
@@ -452,11 +449,8 @@ private struct MySQLAccountDetailView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
-                Picker("Pane", selection: $model.pane) {
-                    ForEach(MySQLAccountsModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                }
+                SegmentedPicker("Pane", selection: $model.pane, options: MySQLAccountsModel.Pane.allCases) { pane in pane.rawValue }
                 .labelsHidden()
-                .pickerStyle(.segmented)
                 .accessibilityLabel("Account pane")
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)

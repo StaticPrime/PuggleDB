@@ -371,10 +371,7 @@ struct SQLServerSessionSheet: View {
             .padding(.horizontal, 18)
             .padding(.top, 16)
             .padding(.bottom, 10)
-            Picker("Page", selection: $model.page) {
-                ForEach(SQLServerSessionSheetModel.Page.allCases) { page in Text(page.rawValue).tag(page) }
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Page", selection: $model.page, options: SQLServerSessionSheetModel.Page.allCases) { page in page.rawValue }
             .labelsHidden()
             .padding(.horizontal, 18)
             .padding(.bottom, 10)
@@ -637,13 +634,12 @@ private struct SQLServerXEPredicateEditor: View {
                 }
             } else {
                 if draft.conditions.count > 1 {
-                    Picker("Match", selection: Binding(get: { draft.matchesAll }, set: { draft.matchesAll = $0; model.setPredicate(draft) })) {
-                        Text("Every condition").tag(true)
-                        Text("Any condition").tag(false)
-                    }
-                    .pickerStyle(.segmented)
+                    SegmentedPicker("Match", selection: Binding(get: { draft.matchesAll }, set: { draft.matchesAll = $0; model.setPredicate(draft) }), options: [
+                        (value: true, label: "Every condition"),
+                        (value: false, label: "Any condition"),
+                    ])
                     .labelsHidden()
-                    .fixedSize()
+                    .layoutPriority(1)
                 }
                 ForEach(draft.conditions) { condition in
                     HStack(spacing: 6) {

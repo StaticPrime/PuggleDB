@@ -462,11 +462,11 @@ struct MySQLNewEventView: View {
                 TextField("Event name", text: $form.name).textFieldStyle(.roundedBorder).font(.code(12)).accessibilityLabel("Event name")
             }
             FieldRow("Runs", width: 100) {
-                Picker("Runs", selection: $form.isRecurring) {
-                    Text("Again and again").tag(true)
-                    Text("Once").tag(false)
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                SegmentedPicker("Runs", selection: $form.isRecurring, options: [
+                    (value: true, label: "Again and again"),
+                    (value: false, label: "Once"),
+                ])
+                .labelsHidden().fixedSize()
             }
             if form.isRecurring {
                 FieldRow("Every", width: 100) {

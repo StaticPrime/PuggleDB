@@ -115,14 +115,13 @@ struct RelationalPlanBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Picker("Show", selection: $document.mode) {
-                Text("Diagram").tag(RelationalPlanDocument.Mode.diagram)
-                Text("Tree").tag(RelationalPlanDocument.Mode.tree)
-                Text(document.support?.planSourceName ?? "Text").tag(RelationalPlanDocument.Mode.source)
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Show", selection: $document.mode, options: [
+                (value: RelationalPlanDocument.Mode.diagram, label: "Diagram"),
+                (value: RelationalPlanDocument.Mode.tree, label: "Tree"),
+                (value: RelationalPlanDocument.Mode.source, label: document.support?.planSourceName ?? "Text"),
+            ])
             .labelsHidden()
-            .fixedSize()
+            .layoutPriority(1)
             .disabled(document.plan == nil)
             .help("Show the plan as a diagram, as a tree with cost bars, or as the server sent it")
             if let plan = document.plan, plan.statements.count > 1, document.mode == .diagram {

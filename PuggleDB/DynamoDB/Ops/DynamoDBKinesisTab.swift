@@ -289,10 +289,7 @@ struct DynamoDBKinesisSheet: View {
                     }
                 }
                 .frame(width: 380)
-                Picker("Change times in", selection: $form.precision) {
-                    ForEach(DynamoDBKinesisTimePrecision.allCases, id: \.self) { precision in Text(precision.title).tag(precision) }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Change times in", selection: $form.precision, options: DynamoDBKinesisTimePrecision.allCases) { precision in precision.title }
                 .frame(width: 300)
             }
             HStack {

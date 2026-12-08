@@ -111,13 +111,12 @@ private struct RedisSearchBuilderHeader: View {
                 IconButton(symbol: "xmark", help: "Hide the Visual Query Builder (⌘B)", size: 22, iconSize: 10) { model.onClose?() }
             }
             HStack(spacing: 8) {
-                Picker("Command", selection: Binding(get: { model.builder.mode }, set: { mode in model.edit("Change Command") { $0.mode = mode } })) {
-                    Text("Search").tag(RedisQueryBuilder.Mode.search)
-                    Text("Aggregate").tag(RedisQueryBuilder.Mode.aggregate)
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Command", selection: Binding(get: { model.builder.mode }, set: { mode in model.edit("Change Command") { $0.mode = mode } }), options: [
+                    (value: RedisQueryBuilder.Mode.search, label: "Search"),
+                    (value: RedisQueryBuilder.Mode.aggregate, label: "Aggregate"),
+                ])
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 .help("FT.SEARCH finds documents; FT.AGGREGATE groups, counts and transforms them in a pipeline")
                 if model.allowsIndexChoice {
                     Picker("Index", selection: Binding(get: { model.builder.index }, set: { name in model.setIndex(name) })) {

@@ -12,13 +12,12 @@ struct RedisFilterBar: View {
     var body: some View {
         HStack(spacing: 8) {
             if model.offersSearch {
-                Picker("Find keys by", selection: Binding(get: { model.searchMode }, set: { model.setSearchMode($0) })) {
-                    Text("Key Name").tag(RedisBrowserModel.SearchMode.keyName)
-                    Text("Values").tag(RedisBrowserModel.SearchMode.values)
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Find keys by", selection: Binding(get: { model.searchMode }, set: { model.setSearchMode($0) }), options: [
+                    (value: RedisBrowserModel.SearchMode.keyName, label: "Key Name"),
+                    (value: RedisBrowserModel.SearchMode.values, label: "Values"),
+                ])
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 .help("Filter keys by their names, or find them by their values with a search index")
             }
             if model.searchMode == .keyName {

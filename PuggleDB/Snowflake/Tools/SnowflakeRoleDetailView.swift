@@ -22,11 +22,8 @@ struct SnowflakeRoleDetailView: View {
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
-            Picker("Pane", selection: $model.rolePane) {
-                ForEach(SnowflakeUsersAndRolesModel.RolePane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-            }
+            SegmentedPicker("Pane", selection: $model.rolePane, options: SnowflakeUsersAndRolesModel.RolePane.allCases) { pane in pane.rawValue }
             .labelsHidden()
-            .pickerStyle(.segmented)
             .accessibilityLabel("Role pane")
             .padding(.horizontal, 12)
             .padding(.vertical, 6)

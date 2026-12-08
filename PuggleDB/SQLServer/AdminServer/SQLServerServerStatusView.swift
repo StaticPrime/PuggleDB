@@ -11,12 +11,9 @@ struct SQLServerServerStatusView: View {
     var body: some View {
         VStack(spacing: 0) {
             RelationalToolHeader(connection: SQLServerAdminConnectionDisplay(model.connection), tool: "Server Status") {
-                Picker("Show", selection: Binding(get: { model.pane }, set: { model.show($0) })) {
-                    ForEach(SQLServerServerStatusModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                }
+                SegmentedPicker("Show", selection: Binding(get: { model.pane }, set: { model.show($0) }), options: SQLServerServerStatusModel.Pane.allCases) { pane in pane.rawValue }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 .accessibilityLabel("Server Status pane")
             }
             Divider()
@@ -537,12 +534,9 @@ private struct SQLServerStatusQueriesPane: View {
     var body: some View {
         VStack(spacing: 0) {
             RelationalToolFilterBar {
-                Picker("Show", selection: $model.queryMode) {
-                    ForEach(SQLServerServerStatusModel.QueryMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
-                }
+                SegmentedPicker("Show", selection: $model.queryMode, options: SQLServerServerStatusModel.QueryMode.allCases) { mode in mode.rawValue }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 .accessibilityLabel("Which queries")
                 if model.queryMode == .recent {
                     // By the names' scalars: of two that differ only in how an accent is written, each is a choice.

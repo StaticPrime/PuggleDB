@@ -476,13 +476,12 @@ struct RelationalStructureView: View {
     /// Indexes or statistics, in the Indexes section.
     private var listPicker: some View {
         HStack {
-            Picker("List", selection: $model.showsStatistics) {
-                Text("Indexes").tag(false)
-                Text("Statistics").tag(true)
-            }
+            SegmentedPicker("List", selection: $model.showsStatistics, options: [
+                (value: false, label: "Indexes"),
+                (value: true, label: "Statistics"),
+            ])
             .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
+            .layoutPriority(1)
             .controlSize(.small)
             .accessibilityLabel("Indexes or statistics")
             Spacer()

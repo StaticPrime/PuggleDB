@@ -509,10 +509,7 @@ struct RedshiftClusterView: View {
                 HStack(spacing: 8) {
                     if model.snapshotsShown {
                         if !model.isServerless {
-                            Picker("Snapshots", selection: $model.snapshotKind) {
-                                ForEach(RedshiftClusterModel.SnapshotKind.allCases) { kind in Text(kind.rawValue).tag(kind) }
-                            }
-                            .pickerStyle(.segmented)
+                            SegmentedPicker("Snapshots", selection: $model.snapshotKind, options: RedshiftClusterModel.SnapshotKind.allCases) { kind in kind.rawValue }
                             .labelsHidden()
                             .frame(width: 240)
                         }

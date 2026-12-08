@@ -137,14 +137,9 @@ struct RedshiftHealthVacuumPane: View {
         VStack(spacing: 0) {
             RelationalToolFilterBar {
                 if !model.isServerless {
-                    Picker("List", selection: $model.vacuumList) {
-                        ForEach(RedshiftHealthModel.VacuumList.allCases) { list in
-                            Text(list.title).tag(list)
-                        }
-                    }
+                    SegmentedPicker("List", selection: $model.vacuumList, options: RedshiftHealthModel.VacuumList.allCases) { list in list.title }
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                 }
                 if model.vacuumList != .events || model.isServerless {
                     RelationalSearchField(text: $model.search, placeholder: "Search tables", width: 170)

@@ -235,16 +235,15 @@ private struct RedisSearchStepEditor: View {
                         }
                         .labelsHidden()
                         .fixedSize()
-                        Picker("Order", selection: Binding(get: { key.ascending }, set: { ascending in
+                        SegmentedPicker("Order", selection: Binding(get: { key.ascending }, set: { ascending in
                             var changed = sort
                             changed.keys[position].ascending = ascending
                             update(.sortBy(changed))
-                        })) {
-                            Text("Ascending").tag(true)
-                            Text("Descending").tag(false)
-                        }
+                        }), options: [
+                            (value: true, label: "Ascending"),
+                            (value: false, label: "Descending"),
+                        ])
                         .labelsHidden()
-                        .pickerStyle(.segmented)
                         .controlSize(.small)
                         .fixedSize()
                         if sort.keys.count > 1 {
@@ -369,14 +368,13 @@ private struct RedisSearchReducerRow: View {
                     .labelsHidden()
                     .fixedSize()
                     if reducer.orderBy != nil {
-                        Picker("Order", selection: Binding(get: { reducer.orderAscending ?? true }, set: { value in update { $0.orderAscending = value } })) {
-                            Text("Ascending").tag(true)
-                            Text("Descending").tag(false)
-                        }
+                        SegmentedPicker("Order", selection: Binding(get: { reducer.orderAscending ?? true }, set: { value in update { $0.orderAscending = value } }), options: [
+                            (value: true, label: "Ascending"),
+                            (value: false, label: "Descending"),
+                        ])
                         .labelsHidden()
-                        .pickerStyle(.segmented)
                         .controlSize(.small)
-                        .fixedSize()
+                        .layoutPriority(1)
                     }
                 }
             }

@@ -262,11 +262,8 @@ struct SQLServerLoginSheet: View {
         SQLServerFormSheet(title: editor.existing.map { "Login “\($0.name)”" } ?? "New Login",
                            actionTitle: editor.existing == nil ? "Create Login" : "Apply", connection: editor.connection, changes: editor.changes,
                            problems: editor.problems, width: 680, window: editor.window, close: close, onDone: { _ in editor.onDone?() }) {
-            Picker("Page", selection: $editor.page) {
-                ForEach(SQLServerLoginEditor.Page.allCases) { page in Text(page.rawValue).tag(page) }
-            }
+            SegmentedPicker("Page", selection: $editor.page, options: SQLServerLoginEditor.Page.allCases) { page in page.rawValue }
             .labelsHidden()
-            .pickerStyle(.segmented)
             .accessibilityLabel("Login sheet page")
             Group {
                 switch editor.page {

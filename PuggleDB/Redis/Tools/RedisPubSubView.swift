@@ -146,13 +146,9 @@ struct RedisPubSubView: View {
         PostgresStatusBar {
             Text(countText).monospacedDigit()
             Spacer()
-            Picker("Show messages as", selection: $model.showsHex) {
-                Text("Text").tag(false)
-                Text("Hex").tag(true)
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Show messages as", selection: $model.showsHex, options: [(value: false, label: "Text"), (value: true, label: "Hex")])
             .labelsHidden()
-            .fixedSize()
+            .layoutPriority(1)
             .controlSize(.small)
             .help("Show messages as text, or every byte in hex")
             BarButton(title: "Clear", symbol: "trash", help: "Clear the messages (the server isn’t touched)", isDisabled: model.messages.isEmpty) {

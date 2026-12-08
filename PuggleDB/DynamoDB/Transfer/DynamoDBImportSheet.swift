@@ -306,11 +306,8 @@ private struct DynamoDBImportView: View {
     private var formatSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle("Format")
-            Picker("Format", selection: $state.format) {
-                ForEach(DynamoDBFileFormat.allCases, id: \.self) { format in Text(format.displayName).tag(format) }
-            }
+            SegmentedPicker("Format", selection: $state.format, options: DynamoDBFileFormat.allCases) { format in format.displayName }
             .labelsHidden()
-            .pickerStyle(.segmented)
             switch state.format {
             case .dynamoDBJSON:
                 DynamoDBSheetNote("An item a line, an array of items, a Scan’s reply, or an export’s {\"Item\": …} lines, every value with its type.")

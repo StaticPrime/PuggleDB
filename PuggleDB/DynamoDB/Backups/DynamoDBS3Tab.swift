@@ -208,12 +208,9 @@ private struct DynamoDBS3View: View {
                 Text(table).font(.code(12, .semibold))
             }
             if model.table == nil {
-                Picker("Show", selection: $model.kind) {
-                    ForEach(DynamoDBS3TabModel.Kind.allCases) { kind in Text(kind.rawValue).tag(kind) }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Show", selection: $model.kind, options: DynamoDBS3TabModel.Kind.allCases) { kind in kind.rawValue }
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
             }
             if model.isLoading { ProgressView().controlSize(.small) }
             Spacer()

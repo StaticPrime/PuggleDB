@@ -505,12 +505,9 @@ struct SQLServerShrinkSheet: View {
             .padding(.bottom, 12)
             Divider()
             VStack(alignment: .leading, spacing: 14) {
-                Picker("Shrink", selection: $model.target) {
-                    ForEach(SQLServerShrinkSheetModel.Target.allCases) { target in Text(target.rawValue).tag(target) }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Shrink", selection: $model.target, options: SQLServerShrinkSheetModel.Target.allCases) { target in target.rawValue }
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 switch model.target {
                 case .database: databaseFields
                 case .file: fileFields

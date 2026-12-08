@@ -66,12 +66,9 @@ private struct SnowflakeGrantGranteeFields: View {
     var body: some View {
         if choice.kinds.count > 1 {
             FieldRow(label, width: 90) {
-                Picker("Kind", selection: $choice.kind) {
-                    ForEach(choice.kinds, id: \.self) { kind in Text(kind.title).tag(kind) }
-                }
+                SegmentedPicker("Kind", selection: $choice.kind, options: choice.kinds) { kind in kind.title }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 .accessibilityLabel("Grant to a")
                 .onChange(of: choice.kind) { choice.name = "" }
             }
@@ -280,13 +277,12 @@ private struct SnowflakeFutureGrantFormView: View {
                 .accessibilityLabel("Kind of object")
             }
             FieldRow("Give", width: 90) {
-                Picker("Give", selection: $state.ownership) {
-                    Text("Privileges").tag(false)
-                    Text("Ownership").tag(true)
-                }
+                SegmentedPicker("Give", selection: $state.ownership, options: [
+                    (value: false, label: "Privileges"),
+                    (value: true, label: "Ownership"),
+                ])
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 .accessibilityLabel("Give privileges or ownership")
             }
             if !state.ownership {

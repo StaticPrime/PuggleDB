@@ -50,12 +50,9 @@ struct SnowflakeUsersAndRolesView: View {
 
     private var filterBar: some View {
         RelationalToolFilterBar {
-            Picker("Show", selection: $model.pane) {
-                ForEach(SnowflakeUsersAndRolesModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-            }
+            SegmentedPicker("Show", selection: $model.pane, options: SnowflakeUsersAndRolesModel.Pane.allCases) { pane in pane.rawValue }
             .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
+            .layoutPriority(1)
             .accessibilityLabel("Which list")
             if model.pane == .databaseRoles {
                 Picker("Database", selection: $model.database) {

@@ -101,13 +101,12 @@ struct SnowflakeStagePreviewSheet: View {
             Divider()
             VStack(alignment: .leading, spacing: 12) {
                 FieldRow("File format", width: labelWidth) {
-                    Picker("File format", selection: $form.usesNamedFormat) {
-                        Text("The stage’s own").tag(false)
-                        Text("A named format").tag(true)
-                    }
+                    SegmentedPicker("File format", selection: $form.usesNamedFormat, options: [
+                        (value: false, label: "The stage’s own"),
+                        (value: true, label: "A named format"),
+                    ])
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                 }
                 if form.usesNamedFormat {
                     FieldRow("Name", width: labelWidth) {

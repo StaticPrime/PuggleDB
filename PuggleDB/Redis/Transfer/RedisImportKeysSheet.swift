@@ -544,13 +544,12 @@ private struct RedisImportKeysView: View {
             if state.isReading { ProgressView().controlSize(.small) }
             Spacer()
             if state.format != nil {
-                Picker("Read as", selection: Binding(get: { state.format ?? .jsonLines }, set: { state.format = $0; state.read() })) {
-                    Text("Key File").tag(RedisImportFormat.jsonLines)
-                    Text("Commands").tag(RedisImportFormat.commands)
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Read as", selection: Binding(get: { state.format ?? .jsonLines }, set: { state.format = $0; state.read() }), options: [
+                    (value: RedisImportFormat.jsonLines, label: "Key File"),
+                    (value: RedisImportFormat.commands, label: "Commands"),
+                ])
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 .help("What the file holds: PuggleDB’s key file, or Redis commands, one per line")
                 .accessibilityLabel("Read the file as")
             }

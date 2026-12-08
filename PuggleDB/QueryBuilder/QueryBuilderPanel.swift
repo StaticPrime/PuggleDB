@@ -403,14 +403,13 @@ private struct ValueEditor: View {
                     }
                     if type == .bool && !condition.op.takesList && !condition.op.takesText && !condition.op.takesRange
                         && condition.op != .matchesRegex {
-                        Picker("Value", selection: Binding(get: { condition.value == .bool(true) }, set: { flag in
+                        SegmentedPicker("Value", selection: Binding(get: { condition.value == .bool(true) }, set: { flag in
                             model.editBuilder { $0.updateCondition(condition.id) { $0.value = .bool(flag) } }
-                        })) {
-                            Text("true").tag(true)
-                            Text("false").tag(false)
-                        }
+                        }), options: [
+                            (value: true, label: "true"),
+                            (value: false, label: "false"),
+                        ])
                         .labelsHidden()
-                        .pickerStyle(.segmented)
                         .fixedSize()
                     } else if type == .null && !condition.op.takesText && condition.op != .matchesRegex {
                         Text("null").font(.code(12)).foregroundStyle(Theme.textTertiary)

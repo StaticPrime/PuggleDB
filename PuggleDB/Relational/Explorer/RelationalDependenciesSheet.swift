@@ -163,10 +163,7 @@ private struct RelationalDependenciesView: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Dependencies of “\(model.rootName)”").font(.db(15, .bold))
-                Picker("Show", selection: $model.direction) {
-                    ForEach(RelationalDependenciesModel.Direction.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Show", selection: $model.direction, options: RelationalDependenciesModel.Direction.allCases) { $0.rawValue }
                 .labelsHidden()
                 .onChange(of: model.direction) { Task { await model.reload() } }
             }

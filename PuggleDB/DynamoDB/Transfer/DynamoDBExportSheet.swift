@@ -505,11 +505,8 @@ private struct DynamoDBExportView: View {
     private var formatSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle("Format")
-            Picker("Format", selection: $state.format) {
-                ForEach(DynamoDBFileFormat.allCases, id: \.self) { format in Text(format.displayName).tag(format) }
-            }
+            SegmentedPicker("Format", selection: $state.format, options: DynamoDBFileFormat.allCases) { format in format.displayName }
             .labelsHidden()
-            .pickerStyle(.segmented)
             Text(explanation).font(.db(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
             switch state.format {
             case .dynamoDBJSON, .plainJSON:

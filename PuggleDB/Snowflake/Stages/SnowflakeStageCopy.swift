@@ -221,14 +221,13 @@ struct SnowflakeLoadSheet: View {
                 }
             }
             FieldRow("Files", width: labelWidth) {
-                Picker("Files", selection: $form.files) {
-                    Text("Every file there").tag(SnowflakeLoadForm.Files.all)
-                    Text("These files").tag(SnowflakeLoadForm.Files.chosen)
-                    Text("Those matching a pattern").tag(SnowflakeLoadForm.Files.pattern)
-                }
+                SegmentedPicker("Files", selection: $form.files, options: [
+                    (value: SnowflakeLoadForm.Files.all, label: "Every file there"),
+                    (value: SnowflakeLoadForm.Files.chosen, label: "These files"),
+                    (value: SnowflakeLoadForm.Files.pattern, label: "Those matching a pattern"),
+                ])
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
             }
             switch form.files {
             case .all:
@@ -362,13 +361,12 @@ struct SnowflakeUnloadSheet: View {
                                 + "Each file written is listed once it’s done.", flow: flow, syntax: SnowflakeDialect(), problem: form.problem,
                             preview: (sql: form.problem == nil ? form.copy?.sql ?? "" : "", action: "Unload"), width: 700) {
             FieldRow("Rows of", width: labelWidth) {
-                Picker("Rows of", selection: $form.source) {
-                    Text("A table or view").tag(SnowflakeUnloadForm.Source.table)
-                    Text("A query").tag(SnowflakeUnloadForm.Source.query)
-                }
+                SegmentedPicker("Rows of", selection: $form.source, options: [
+                    (value: SnowflakeUnloadForm.Source.table, label: "A table or view"),
+                    (value: SnowflakeUnloadForm.Source.query, label: "A query"),
+                ])
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
             }
             if form.source == .table {
                 FieldRow("Table", width: labelWidth) {

@@ -10,12 +10,9 @@ struct ServerStatusView: View {
     var body: some View {
         VStack(spacing: 0) {
             ToolHeader(connection: model.connection, tool: "Server Status") {
-                Picker("Show", selection: $model.pane) {
-                    ForEach(ServerStatusModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                }
+                SegmentedPicker("Show", selection: $model.pane, options: ServerStatusModel.Pane.allCases) { pane in pane.rawValue }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 .onChange(of: model.pane) { _, pane in
                     if pane == .operations { model.refreshOperations() }
                     if pane == .info { model.loadInfo(model.info) }

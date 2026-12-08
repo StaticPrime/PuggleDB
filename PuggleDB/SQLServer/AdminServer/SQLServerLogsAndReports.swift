@@ -131,11 +131,11 @@ struct SQLServerErrorLogView: View {
         VStack(spacing: 0) {
             RelationalToolHeader(connection: SQLServerAdminConnectionDisplay(model.connection), tool: "Error Logs") {
                 if model.hasAgentLog {
-                    Picker("Log", selection: $model.kind) {
-                        Text("SQL Server").tag(SQLServerLogKind.sqlServer)
-                        Text("SQL Server Agent").tag(SQLServerLogKind.agent)
-                    }
-                    .labelsHidden().pickerStyle(.segmented).fixedSize()
+                    SegmentedPicker("Log", selection: $model.kind, options: [
+                        (value: SQLServerLogKind.sqlServer, label: "SQL Server"),
+                        (value: SQLServerLogKind.agent, label: "SQL Server Agent"),
+                    ])
+                    .labelsHidden().fixedSize()
                     .accessibilityLabel("Which log")
                 }
                 Picker("File", selection: $model.archive) {

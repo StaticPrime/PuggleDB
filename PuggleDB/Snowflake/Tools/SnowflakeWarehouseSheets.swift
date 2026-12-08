@@ -224,10 +224,8 @@ struct SnowflakeWarehouseFormView: View {
                 }
             }
             FieldRow("Type", width: Self.labelWidth) {
-                Picker("Type", selection: $form.type) {
-                    ForEach(SnowflakeWarehouseType.allCases, id: \.self) { type in Text(type.title).tag(type) }
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                SegmentedPicker("Type", selection: $form.type, options: SnowflakeWarehouseType.allCases) { type in type.title }
+                .labelsHidden().fixedSize()
             }
             FieldRow("Auto-suspend", width: Self.labelWidth) {
                 HStack(spacing: 6) {

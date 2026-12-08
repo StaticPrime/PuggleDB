@@ -224,6 +224,9 @@ enum DebugLaunchOptions {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { setUp(delegate) }
+        if let labels = defaults.string(forKey: "DBClickSegments") {
+            Task { @MainActor in await clickSegments(labels.split(separator: ",").map(String.init)) }
+        }
         let delay = defaults.double(forKey: "DBSnapshotDelay") > 0 ? defaults.double(forKey: "DBSnapshotDelay") : 2.6
         // A timer in the common modes fires while a menu is open, too.
         let timer = Timer(timeInterval: delay, repeats: false) { _ in MainActor.assumeIsolated { snapshot(name, delegate: delegate) } }
@@ -765,6 +768,59 @@ enum DebugLaunchOptions {
             controller.showOperations(nil)
         default:
             break
+        }
+    }
+
+    /// `-DBClickSegments SQL,CSV`: once a sheet with a segmented control shows (an export sheet's formats, say), clicks
+    /// those segments in turn, as a person would, with mouse events sent to the sheet itself, half a second apart. Before
+    /// the first click and after each one it prints the control's width, the width its segments would like, and the
+    /// width of the view it's in, so a control that grows past its room after a click shows up.
+    static func clickSegments(_ labels: [String]) async {
+        var found: (NSWindow, NSSegmentedControl)?
+        for _ in 0..<200 where found == nil {
+            try? await Task.sleep(for: .milliseconds(50))
+            found = NSApp.windows.lazy.compactMap { window in window.attachedSheet }
+                .compactMap { sheet in segmentedControl(in: sheet.contentView).map { (sheet, $0) } }.first
+        }
+        guard let (sheet, control) = found else { return }
+        try? await Task.sleep(for: .milliseconds(600))
+        func describe(_ when: String) {
+            print("DBClickSegments \(when): width \(Int(control.frame.width)), would like \(Int(control.intrinsicContentSize.width)), in \(Int(control.superview?.frame.width ?? -1))")
+            fflush(stdout)
+        }
+        describe("before")
+        for label in labels {
+            guard let segment = (0..<control.segmentCount).first(where: { control.label(forSegment: $0) == label }) else { continue }
+            clickSegment(segment, of: control, in: sheet)
+            try? await Task.sleep(for: .milliseconds(500))
+            describe("after \(label)")
+        }
+    }
+
+    static func segmentedControl(in view: NSView?) -> NSSegmentedControl? {
+        guard let view else { return nil }
+        if let control = view as? NSSegmentedControl { return control }
+        return view.subviews.lazy.compactMap { segmentedControl(in: $0) }.first
+    }
+
+    /// A mouse down and up in the middle of a segment, where the control's accessibility says the segment is.
+    static func clickSegment(_ segment: Int, of control: NSSegmentedControl, in window: NSWindow) {
+        let elements = control.accessibilityChildren() ?? []
+        let screenFrame: NSRect
+        if elements.indices.contains(segment), let frame = (elements[segment] as? NSAccessibilityElementProtocol)?.accessibilityFrame(), frame.width > 0 {
+            screenFrame = frame
+        } else {
+            // Equal segments, if accessibility doesn't say.
+            let width = control.bounds.width / CGFloat(control.segmentCount)
+            let local = NSRect(x: width * CGFloat(segment), y: 0, width: width, height: control.bounds.height)
+            screenFrame = window.convertToScreen(control.convert(local, to: nil))
+        }
+        let point = window.convertPoint(fromScreen: NSPoint(x: screenFrame.midX, y: screenFrame.midY))
+        // Both go in the queue: the control's mouse down tracks the mouse until it takes the mouse up from there.
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
+            NSApp.postEvent(event, atStart: false)
         }
     }
 

@@ -570,13 +570,12 @@ private struct RedisNewKeyView: View {
             section("Size", note: "It counts how often items come: sometimes too often, never too seldom.") {
                 VStack(alignment: .leading, spacing: 8) {
                     FieldRow("Size by", width: 90) {
-                        Picker("Size by", selection: $state.sketchSizing) {
-                            Text("Width and Depth").tag(RedisNewKeyState.SketchSizing.dimensions)
-                            Text("Error Rate").tag(RedisNewKeyState.SketchSizing.errorRate)
-                        }
-                        .pickerStyle(.segmented)
+                        SegmentedPicker("Size by", selection: $state.sketchSizing, options: [
+                            (value: RedisNewKeyState.SketchSizing.dimensions, label: "Width and Depth"),
+                            (value: RedisNewKeyState.SketchSizing.errorRate, label: "Error Rate"),
+                        ])
                         .labelsHidden()
-                        .fixedSize()
+                        .layoutPriority(1)
                     }
                     switch state.sketchSizing {
                     case .dimensions:

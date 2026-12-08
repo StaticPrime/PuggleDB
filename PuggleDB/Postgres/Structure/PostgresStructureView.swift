@@ -38,14 +38,9 @@ struct PostgresStructureView: View {
 
     private var sectionBar: some View {
         HStack(spacing: 8) {
-            Picker("Show", selection: $model.section) {
-                ForEach(model.sections) { section in
-                    Text(model.count(section).map { "\(section.rawValue) \($0)" } ?? section.rawValue).tag(section)
-                }
-            }
+            SegmentedPicker("Show", selection: $model.section, options: model.sections) { section in model.count(section).map { "\(section.rawValue) \($0)" } ?? section.rawValue }
             .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
+            .layoutPriority(1)
             Spacer(minLength: 8)
             sectionCommands
         }

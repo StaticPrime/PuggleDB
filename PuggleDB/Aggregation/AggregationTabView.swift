@@ -421,16 +421,15 @@ private struct AggregationLowerPane: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Picker("Show", selection: Binding(get: { model.lowerPane }, set: { pane in
+                SegmentedPicker("Show", selection: Binding(get: { model.lowerPane }, set: { pane in
                     model.lowerPane = pane
                     if pane == .explain, model.output.explanation == nil, !model.output.isExplaining { model.explain() }
-                })) {
-                    Text("Pipeline Output").tag(AggregationTabModel.LowerPane.output)
-                    Text("Stage Input / Output").tag(AggregationTabModel.LowerPane.stage)
-                    Text("Query Code").tag(AggregationTabModel.LowerPane.queryCode)
-                    Text("Explain").tag(AggregationTabModel.LowerPane.explain)
-                }
-                .pickerStyle(.segmented)
+                }), options: [
+                    (value: AggregationTabModel.LowerPane.output, label: "Pipeline Output"),
+                    (value: AggregationTabModel.LowerPane.stage, label: "Stage Input / Output"),
+                    (value: AggregationTabModel.LowerPane.queryCode, label: "Query Code"),
+                    (value: AggregationTabModel.LowerPane.explain, label: "Explain"),
+                ])
                 .labelsHidden()
                 .fixedSize()
                 .padding(.leading, 10)

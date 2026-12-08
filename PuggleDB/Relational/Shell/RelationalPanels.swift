@@ -131,12 +131,7 @@ struct RelationalInspectorView: View {
     var body: some View {
         VStack(spacing: 0) {
             if inspector.panes.count > 1 {
-                Picker("Pane", selection: Binding(get: { inspector.pane?.id ?? "" }, set: { inspector.paneID = $0 })) {
-                    ForEach(inspector.panes) { pane in
-                        Text(pane.title).tag(pane.id)
-                    }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Pane", selection: Binding(get: { inspector.pane?.id ?? "" }, set: { inspector.paneID = $0 }), options: inspector.panes.map { pane in (value: pane.id, label: pane.title) })
                 .labelsHidden()
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)

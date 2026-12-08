@@ -48,13 +48,12 @@ private struct RedisSearchEditorBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Picker("Show", selection: $model.queryPane) {
-                Text("Editor").tag(RedisSearchModel.QueryPane.editor)
-                Text(libraryTitle).tag(RedisSearchModel.QueryPane.library)
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Show", selection: $model.queryPane, options: [
+                (value: RedisSearchModel.QueryPane.editor, label: "Editor"),
+                (value: RedisSearchModel.QueryPane.library, label: libraryTitle),
+            ])
             .labelsHidden()
-            .fixedSize()
+            .layoutPriority(1)
             .help("The editor, or the index’s saved searches")
             Spacer(minLength: 8)
             ViewThatFits(in: .horizontal) {

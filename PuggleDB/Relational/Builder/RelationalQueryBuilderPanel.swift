@@ -477,14 +477,13 @@ private struct ValueEditor: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 if !condition.valuesAreExpressions, type?.category == .boolean, condition.op.valueCount == 1 {
-                    Picker("Value", selection: Binding(get: { condition.values.first?.lowercased() != "false" }, set: { flag in
+                    SegmentedPicker("Value", selection: Binding(get: { condition.values.first?.lowercased() != "false" }, set: { flag in
                         model.editBuilder { $0.updateCondition(condition.id) { $0.values = [flag ? "true" : "false"] } }
-                    })) {
-                        Text("true").tag(true)
-                        Text("false").tag(false)
-                    }
+                    }), options: [
+                        (value: true, label: "true"),
+                        (value: false, label: "false"),
+                    ])
                     .labelsHidden()
-                    .pickerStyle(.segmented)
                     .fixedSize()
                 } else if !condition.valuesAreExpressions, let labels = type?.enumLabels, !labels.isEmpty, condition.op.valueCount == 1 {
                     Picker("Value", selection: Binding(get: { condition.values.first ?? "" }, set: { label in

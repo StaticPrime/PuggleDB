@@ -10,12 +10,9 @@ struct PostgresServerStatusView: View {
     var body: some View {
         VStack(spacing: 0) {
             PostgresToolHeader(connection: model.connection, tool: "Server Status") {
-                Picker("Show", selection: Binding(get: { model.pane }, set: { model.show($0) })) {
-                    ForEach(PostgresServerStatusModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                }
+                SegmentedPicker("Show", selection: Binding(get: { model.pane }, set: { model.show($0) }), options: PostgresServerStatusModel.Pane.allCases) { pane in pane.rawValue }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
             }
             Divider()
             switch model.pane {

@@ -294,12 +294,9 @@ struct SnowflakeGrantsView: View {
     private var filterBar: some View {
         RelationalToolFilterBar {
             if model.scope != nil {
-                Picker("Show", selection: $model.pane) {
-                    ForEach(SnowflakeGrantsModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                }
+                SegmentedPicker("Show", selection: $model.pane, options: SnowflakeGrantsModel.Pane.allCases) { pane in pane.rawValue }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 .accessibilityLabel("Which grants")
             }
             RelationalSearchField(text: $model.search, placeholder: "Search privileges and grantees", width: 200)

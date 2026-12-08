@@ -147,12 +147,9 @@ struct SnowflakeStageSheet: View {
     var body: some View {
         RelationalFormSheet(title: form.isNew ? "New Stage" : "Edit Stage", subtitle: subtitle, flow: flow, syntax: SnowflakeDialect(), problem: form.problem,
                             preview: form.isNew ? (sql: form.shownSQL, action: "Create Stage") : nil, width: 680) {
-            Picker("Page", selection: $form.page) {
-                ForEach(SnowflakeStageForm.Page.allCases) { page in Text(page.rawValue).tag(page) }
-            }
+            SegmentedPicker("Page", selection: $form.page, options: SnowflakeStageForm.Page.allCases) { page in page.rawValue }
             .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
+            .layoutPriority(1)
             .frame(maxWidth: .infinity)
             switch form.page {
             case .stage: stagePage
@@ -182,15 +179,14 @@ struct SnowflakeStageSheet: View {
         }
         FieldRow("Kind", width: labelWidth) {
             if form.isNew {
-                Picker("Kind", selection: Binding(get: { form.draft.isExternal }, set: { isExternal in
+                SegmentedPicker("Kind", selection: Binding(get: { form.draft.isExternal }, set: { isExternal in
                     form.draft.isExternal = isExternal
                     form.draft.encryptionType = ""
-                })) {
-                    Text("Internal: Snowflake keeps the files").tag(false)
-                    Text("External: cloud storage").tag(true)
-                }
+                }), options: [
+                    (value: false, label: "Internal: Snowflake keeps the files"),
+                    (value: true, label: "External: cloud storage"),
+                ])
                 .labelsHidden()
-                .pickerStyle(.segmented)
                 .fixedSize()
             } else {
                 Text(form.draft.isExternal ? "External" : "Internal").font(.db(12)).foregroundStyle(Theme.textSecondary)
@@ -220,13 +216,12 @@ struct SnowflakeStageSheet: View {
                 .accessibilityLabel("URL")
         }
         FieldRow("Reached with", width: labelWidth) {
-            Picker("Reached with", selection: $form.access) {
-                Text("A storage integration").tag(SnowflakeStageForm.Access.integration)
-                Text("Credentials of its own").tag(SnowflakeStageForm.Access.credentials)
-            }
+            SegmentedPicker("Reached with", selection: $form.access, options: [
+                (value: SnowflakeStageForm.Access.integration, label: "A storage integration"),
+                (value: SnowflakeStageForm.Access.credentials, label: "Credentials of its own"),
+            ])
             .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
+            .layoutPriority(1)
         }
         if form.access == .integration {
             FieldRow("Integration", width: labelWidth) {

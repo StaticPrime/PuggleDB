@@ -306,12 +306,9 @@ struct SQLServerBackupTaskEditor: View {
                     }
                 }
                 FieldRow("Kind") {
-                    Picker("Kind", selection: $state.backupKind) {
-                        ForEach(SQLServerBackupTask.Kind.allCases, id: \.self) { kind in Text(kind.displayName).tag(kind) }
-                    }
-                    .pickerStyle(.segmented)
+                    SegmentedPicker("Kind", selection: $state.backupKind, options: SQLServerBackupTask.Kind.allCases) { kind in kind.displayName }
                     .labelsHidden()
-                    .fixedSize()
+                    .layoutPriority(1)
                 }
                 FieldRow("") { Toggle("Copy-only", isOn: $state.copyOnly).disabled(state.backupKind == .differential) }
             }

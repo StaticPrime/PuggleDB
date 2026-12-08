@@ -160,10 +160,8 @@ struct SnowflakeTimeTravelView: View {
                                  tool: SnowflakeOpsToolKind.timeTravel.title) { EmptyView() }
             Divider()
             RelationalToolFilterBar {
-                Picker("Kind", selection: $model.kindFilter) {
-                    ForEach(SnowflakeTimeTravelModel.KindFilter.allCases, id: \.self) { filter in Text(filter.title).tag(filter) }
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                SegmentedPicker("Kind", selection: $model.kindFilter, options: SnowflakeTimeTravelModel.KindFilter.allCases) { filter in filter.title }
+                .labelsHidden().fixedSize()
                 RelationalSearchField(text: $model.search, placeholder: "Search dropped objects", width: 190)
                 Spacer(minLength: 0)
                 BarButton(symbol: "arrow.clockwise", help: "Read again (SHOW … HISTORY needs no warehouse)") { model.refresh() }

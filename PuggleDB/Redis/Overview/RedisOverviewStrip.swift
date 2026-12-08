@@ -290,12 +290,9 @@ struct RedisOverviewPopover: View {
     private var footer: some View {
         HStack(spacing: 8) {
             Text("Read").font(.db(11.5)).foregroundStyle(Theme.textSecondary)
-            Picker("Read the server", selection: $model.interval) {
-                ForEach(RedisRefreshInterval.choices, id: \.self) { seconds in Text(RedisRefreshInterval.short(seconds)).tag(seconds) }
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Read the server", selection: $model.interval, options: RedisRefreshInterval.choices) { seconds in RedisRefreshInterval.short(seconds) }
             .labelsHidden()
-            .fixedSize()
+            .layoutPriority(1)
             .help("How often the overview reads the server in front")
             Spacer()
             if model.isReading { ProgressView().controlSize(.small) }

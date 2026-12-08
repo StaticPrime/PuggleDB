@@ -335,12 +335,9 @@ struct RedshiftAccessPrivilegesView: View {
     private var filterBar: some View {
         RelationalToolFilterBar {
             if model.panes.count > 1 {
-                Picker("Show", selection: $model.pane) {
-                    ForEach(model.panes) { pane in Text(pane.rawValue).tag(pane) }
-                }
+                SegmentedPicker("Show", selection: $model.pane, options: model.panes) { pane in pane.rawValue }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 .accessibilityLabel("Which grants")
             }
             RelationalSearchField(text: $model.search, placeholder: "Search grantees and privileges", width: 200)

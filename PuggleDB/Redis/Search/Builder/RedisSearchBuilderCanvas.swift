@@ -567,15 +567,14 @@ private struct RedisSearchTagEditor: View {
                 }
             }
             HStack(spacing: 10) {
-                Picker("Match", selection: Binding(get: { match.matchesAll }, set: { all in
+                SegmentedPicker("Match", selection: Binding(get: { match.matchesAll }, set: { all in
                     var changed = match
                     changed.matchesAll = all
                     model.updateCondition(clause.id, "Change Match", .tag(changed))
-                })) {
-                    Text("Any of them").tag(false)
-                    Text("All of them").tag(true)
-                }
-                .pickerStyle(.segmented)
+                }), options: [
+                    (value: false, label: "Any of them"),
+                    (value: true, label: "All of them"),
+                ])
                 .labelsHidden()
                 .fixedSize()
                 .controlSize(.small)
@@ -864,13 +863,10 @@ struct RedisSearchVectorEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Picker("Vector", selection: $source) {
-                ForEach(Source.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
+            SegmentedPicker("Vector", selection: $source, options: Source.allCases) { $0.rawValue }
             .labelsHidden()
             .controlSize(.small)
-            .fixedSize()
+            .layoutPriority(1)
             .help("Where the vector comes from")
             switch source {
             case .numbers, .blob:

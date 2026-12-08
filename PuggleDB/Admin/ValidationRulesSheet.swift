@@ -235,14 +235,13 @@ private struct ValidationRulesView: View {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                 GridRow {
                     Text("Apply to").font(.db(12, .semibold))
-                    Picker("Level", selection: $state.level) {
-                        Text("Every write").tag(ValidationRules.Level.strict)
-                        Text("Valid documents only").tag(ValidationRules.Level.moderate)
-                        Text("Nothing (off)").tag(ValidationRules.Level.off)
-                    }
+                    SegmentedPicker("Level", selection: $state.level, options: [
+                        (value: ValidationRules.Level.strict, label: "Every write"),
+                        (value: ValidationRules.Level.moderate, label: "Valid documents only"),
+                        (value: ValidationRules.Level.off, label: "Nothing (off)"),
+                    ])
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                 }
                 GridRow {
                     Color.clear.frame(width: 1, height: 1)
@@ -250,13 +249,12 @@ private struct ValidationRulesView: View {
                 }
                 GridRow {
                     Text("When one fails").font(.db(12, .semibold))
-                    Picker("Action", selection: $state.action) {
-                        Text("Refuse it").tag(ValidationRules.Action.error)
-                        Text("Write it and log a warning").tag(ValidationRules.Action.warn)
-                    }
+                    SegmentedPicker("Action", selection: $state.action, options: [
+                        (value: ValidationRules.Action.error, label: "Refuse it"),
+                        (value: ValidationRules.Action.warn, label: "Write it and log a warning"),
+                    ])
                     .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    .layoutPriority(1)
                 }
             }
             if let problem = state.problem {

@@ -229,12 +229,9 @@ struct PostgresRolesView: View {
             }
             Divider()
             PostgresToolFilterBar {
-                Picker("Show", selection: $model.filter) {
-                    ForEach(PostgresRolesModel.Filter.allCases) { filter in Text(filter.rawValue).tag(filter) }
-                }
+                SegmentedPicker("Show", selection: $model.filter, options: PostgresRolesModel.Filter.allCases) { filter in filter.rawValue }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .layoutPriority(1)
                 Toggle("Built-in Roles", isOn: $model.showsBuiltin)
                     .help("Show the server’s own pg_ roles, which grant ready-made sets of privileges")
                 Spacer()

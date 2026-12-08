@@ -136,12 +136,9 @@ struct RedshiftOpsLocksView: View {
     var body: some View {
         VStack(spacing: 0) {
             RelationalToolHeader(connection: RelationalStructureDisplay(model.connection), tool: RedshiftOpsToolKind.locks.title) {
-                Picker("Show", selection: $model.pane) {
-                    ForEach(RedshiftOpsLocksModel.Pane.allCases, id: \.self) { pane in Text(pane.title).tag(pane) }
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Show", selection: $model.pane, options: RedshiftOpsLocksModel.Pane.allCases) { pane in pane.title }
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
             }
             Divider()
             RelationalToolFilterBar {

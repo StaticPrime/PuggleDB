@@ -22,12 +22,9 @@ private struct RedisArrayEditor: View {
         } else {
             VStack(spacing: 0) {
                 RedisModuleBar {
-                    Picker("Show", selection: $model.pane) {
-                        ForEach(RedisArrayModel.Pane.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    SegmentedPicker("Show", selection: $model.pane, options: RedisArrayModel.Pane.allCases) { $0.rawValue }
                     .labelsHidden()
-                    .fixedSize()
+                    .layoutPriority(1)
                     Spacer(minLength: 8)
                     RedisModuleEditButton(title: "Set…", symbol: "square.and.pencil", help: "Write values from an index", editor: model) {
                         RedisArraySheets.set(model)

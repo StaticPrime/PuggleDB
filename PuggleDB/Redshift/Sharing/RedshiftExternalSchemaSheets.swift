@@ -277,10 +277,8 @@ struct RedshiftExternalSchemaView: View {
         }
         if form.has(.authentication) {
             FieldRow("Sign-in", width: Self.labelWidth) {
-                Picker("Authentication", selection: $form.authentication) {
-                    ForEach(RedshiftExternalSchemaAuthentication.allCases.filter { form.source == .msk || $0 != .iam }) { kind in Text(kind.title).tag(kind) }
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                SegmentedPicker("Authentication", selection: $form.authentication, options: RedshiftExternalSchemaAuthentication.allCases.filter { form.source == .msk || $0 != .iam }) { kind in kind.title }
+                .labelsHidden().fixedSize()
             }
             if form.authentication == .mtls {
                 FieldRow("Certificate", width: Self.labelWidth) {
@@ -317,10 +315,8 @@ struct RedshiftExternalSchemaView: View {
     private var roleFields: some View {
         FieldRow("IAM role", width: Self.labelWidth) {
             VStack(alignment: .leading, spacing: 4) {
-                Picker("IAM role", selection: $form.roleMode) {
-                    ForEach(form.roleModes) { mode in Text(mode.title).tag(mode) }
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                SegmentedPicker("IAM role", selection: $form.roleMode, options: form.roleModes) { mode in mode.title }
+                .labelsHidden().fixedSize()
                 if form.roleMode == .arns {
                     TextField("arn:aws:iam::123456789012:role/name", text: $form.roleARNs, axis: .vertical).textFieldStyle(.roundedBorder).font(.code(12))
                         .lineLimit(1...4).accessibilityLabel("IAM role ARNs")
@@ -336,10 +332,8 @@ struct RedshiftExternalSchemaView: View {
         if form.has(.catalogRole) {
             FieldRow("Catalog role", width: Self.labelWidth) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Picker("Catalog role", selection: $form.catalogRoleMode) {
-                        ForEach([RedshiftExternalRoleMode.sameAsIAMRole, .arns, .session]) { mode in Text(mode.title).tag(mode) }
-                    }
-                    .labelsHidden().pickerStyle(.segmented).fixedSize()
+                    SegmentedPicker("Catalog role", selection: $form.catalogRoleMode, options: [RedshiftExternalRoleMode.sameAsIAMRole, .arns, .session]) { mode in mode.title }
+                    .labelsHidden().fixedSize()
                     if form.catalogRoleMode == .arns {
                         TextField("arn:aws:iam::123456789012:role/name", text: $form.catalogRoleARNs).textFieldStyle(.roundedBorder).font(.code(12))
                             .accessibilityLabel("Catalog role ARNs")

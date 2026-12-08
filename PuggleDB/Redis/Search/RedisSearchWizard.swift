@@ -440,11 +440,10 @@ private struct RedisSearchWizardKeys: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Choose a Key").font(.db(12.5, .semibold))
-                Picker("Key type", selection: $model.keyType) {
-                    Text("Hashes").tag(RedisIndexKeyType.hash)
-                    Text("JSON").tag(RedisIndexKeyType.json)
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Key type", selection: $model.keyType, options: [
+                    (value: RedisIndexKeyType.hash, label: "Hashes"),
+                    (value: RedisIndexKeyType.json, label: "JSON"),
+                ])
                 .labelsHidden()
                 .disabled(model.keyType == .hash && !model.connection.capabilities.json)
                 .help("Only hashes and JSON documents can be indexed")
@@ -588,13 +587,9 @@ private struct RedisSearchWizardSchema: View {
                 }
             }
             HStack(spacing: 8) {
-                Picker("Show", selection: $model.showsCommand) {
-                    Text("Table").tag(false)
-                    Text("Command").tag(true)
-                }
-                .pickerStyle(.segmented)
+                SegmentedPicker("Show", selection: $model.showsCommand, options: [(value: false, label: "Table"), (value: true, label: "Command")])
                 .labelsHidden()
-                .fixedSize()
+                .layoutPriority(1)
                 if model.isInferring {
                     ProgressView().controlSize(.small)
                     Text("Reading the keys…").font(.db(11.5)).foregroundStyle(Theme.textSecondary)

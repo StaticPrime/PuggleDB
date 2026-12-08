@@ -339,10 +339,8 @@ struct SQLServerTableHealthView: View {
     var body: some View {
         VStack(spacing: 0) {
             RelationalToolHeader(connection: SQLServerAdminConnectionDisplay(model.connection), database: model.database, tool: "Table Health") {
-                Picker("Show", selection: Binding(get: { model.pane }, set: { model.show($0) })) {
-                    ForEach(SQLServerTableHealthModel.Pane.allCases) { pane in Text(pane.rawValue).tag(pane) }
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                SegmentedPicker("Show", selection: Binding(get: { model.pane }, set: { model.show($0) }), options: SQLServerTableHealthModel.Pane.allCases) { pane in pane.rawValue }
+                .labelsHidden().fixedSize()
                 .accessibilityLabel("Table Health pane")
                 BarButton(title: "Save as Task…", symbol: "checklist", help: "Keep this database’s maintenance as a task, to run now or on a schedule") {
                     model.saveAsTask()

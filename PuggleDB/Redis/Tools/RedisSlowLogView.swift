@@ -30,12 +30,11 @@ struct RedisSlowLogView: View {
                 }
                 .fixedSize()
                 .help("How many entries to read from \(model.isCluster ? "each primary’s" : "the server’s") slow log")
-                Picker("Durations in", selection: $model.unit) {
-                    Text("ms").tag(RedisSlowLogUnit.milliseconds)
-                    Text("µs").tag(RedisSlowLogUnit.microseconds)
-                }
-                .pickerStyle(.segmented)
-                .fixedSize()
+                SegmentedPicker("Durations in", selection: $model.unit, options: [
+                    (value: RedisSlowLogUnit.milliseconds, label: "ms"),
+                    (value: RedisSlowLogUnit.microseconds, label: "µs"),
+                ])
+                .layoutPriority(1)
                 .help("Show durations in milliseconds or microseconds")
                 if let summary = model.settingsSummary {
                     Text(summary).font(.db(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.tail).help(summary)

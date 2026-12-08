@@ -23,12 +23,9 @@ private struct RedisJSONEditor: View {
         } else {
             VStack(spacing: 0) {
                 RedisModuleBar {
-                    Picker("Show", selection: Binding(get: { model.mode }, set: { mode in Task { await model.show(mode) } })) {
-                        ForEach(RedisJSONModel.Mode.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    SegmentedPicker("Show", selection: Binding(get: { model.mode }, set: { mode in Task { await model.show(mode) } }), options: RedisJSONModel.Mode.allCases) { $0.rawValue }
                     .labelsHidden()
-                    .fixedSize()
+                    .layoutPriority(1)
                     Spacer(minLength: 8)
                     if model.mode == .tree { treeActions } else { textActions }
                     BarDivider()
