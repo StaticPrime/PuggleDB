@@ -23,7 +23,7 @@ name: Release
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 permissions:
   contents: write
@@ -34,7 +34,7 @@ jobs:
     # GitHub's Xcode 27 image (macOS 27, Apple silicon), the Xcode the apps are developed with. It's still
     # marked preview, so a job can wait 10 minutes or more for a machine to start. Don't switch to
     # macos-26: its Xcode 26.6 compiler crashes optimizing PuggleDocs for release.
-    runs-on: xcode-27
+    runs-on: [self-hosted, macOS, ARM64]
     # PuggleDB is big for a three-core Mac: its optimized installer takes well over an hour to build,
     # before notarization.
     timeout-minutes: 150
