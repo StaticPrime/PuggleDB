@@ -1204,6 +1204,8 @@ The BSON values, Extended JSON and shell syntax, connection strings, the MongoDB
 cd Packages/PuggleDBKit && swift test
 ```
 
+Swift Testing starts every test at once, and many of them wait, with a time limit, for a connection to a server or tunnel the test runs itself. On a Mac with few cores, or one busy with other work, some can run out of time; `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 swift test` runs at most four at a time, as the release workflow does on GitHub's three-core Mac (about two and a half minutes on a 16-core Mac, against under a minute for all at once).
+
 The BSON corpus tests read MongoDB's BSON corpus, which comes under its own license and so isn't kept in this repository: `Tools/fetch-bson-corpus.sh` downloads it into the package's test fixtures (Git ignores it). Without it those tests are skipped.
 
 Live tests run the clients against real MongoDB, PostgreSQL, Redis, SQL Server and MySQL servers, DynamoDB local, and local Snowflake, Amazon Redshift and Amazon DynamoDB stand-ins, when environment variables name them, and are skipped otherwise. With Docker:
