@@ -18,6 +18,13 @@ struct AWSHTTPClient: Sendable {
     var now: @Sendable () -> Date = { Date() }
     /// Where requests go instead, signed as ever: a test's own stand-in, so the process-wide override other suites share isn't moved.
     var endpoint: URL?
+    /// Signs `endpoint`'s own host (with its port when it isn't the scheme's), the host URLSession sends, instead of the
+    /// service's real host: for an endpoint the person named (a VPC endpoint, a FIPS or dual-stack host), which AWS
+    /// checks the signature against. Off, `endpoint` is signed as the real host, as tests' stand-ins expect.
+    var signsSentHost = false
+    /// The URLSession requests go through: a connection's own (its proxy, SSH tunnel and TLS settings); nil for the
+    /// shared ephemeral session.
+    var session: URLSession?
 
     init() {}
 
@@ -69,9 +76,10 @@ struct AWSHTTPClient: Sendable {
             let request = makeRequest()
             let failure: any Error
             do {
-                let reply = try await Self.transfer(request)
+                let reply = try await Self.transfer(request, session: session ?? Self.session)
                 if (200..<300).contains(reply.status) { return reply }
-                let error = AWSServiceError(status: reply.status, headers: reply.headers, body: reply.body, action: action, region: regionCode)
+                var error = AWSServiceError(status: reply.status, headers: reply.headers, body: reply.body, action: action, region: regionCode)
+                error.body = reply.body
                 guard error.isThrottled || (retriesServerErrors && error.isServerFault) else { throw error }
                 failure = error
             } catch let unreachable as Unreachable {
@@ -92,7 +100,11 @@ struct AWSHTTPClient: Sendable {
         let date = now()
         let regionCode = AWSRegion.named(region).code
         var signed = headers
-        signed.append(("host", AWSServiceEndpoints.realHost(service: service, region: regionCode)))
+        if signsSentHost, let endpoint {
+            signed.append(("host", AWSServiceEndpoints.hostHeader(of: endpoint)))
+        } else {
+            signed.append(("host", AWSServiceEndpoints.realHost(service: service, region: regionCode)))
+        }
         signed.append(("x-amz-date", AWSSignatureV4.amzDate(date)))
         if let token = credentials.sessionToken, !token.isEmpty { signed.append(("x-amz-security-token", token)) }
         let toSign = AWSSignatureV4.Request(method: method, path: path, query: query, headers: signed, body: Array(body))
@@ -173,7 +185,7 @@ struct AWSHTTPClient: Sendable {
 
     /// One try: the reply’s status, headers (names in lower case) and body, whatever the status. Throws `Unreachable`
     /// when no reply came, and `CancellationError` when the task was cancelled.
-    private static func transfer(_ request: URLRequest) async throws -> (status: Int, headers: [String: String], body: Data) {
+    private static func transfer(_ request: URLRequest, session: URLSession) async throws -> (status: Int, headers: [String: String], body: Data) {
         do {
             let (data, response) = try await session.data(for: request, delegate: AWSNoRedirects())
             guard let http = response as? HTTPURLResponse else {
@@ -255,9 +267,12 @@ public struct AWSServiceError: LocalizedError, Sendable, Hashable {
     /// What the request named, for sentences such as “There’s no Aurora cluster “puggledb-test” in us-east-1.”: a
     /// cluster’s or instance’s identifier, or a secret’s name or ARN.
     public var resourceName: String?
+    /// The reply's body as AWS sent it, for what an error carries besides its code and message; nil for errors
+    /// PuggleDB made itself.
+    public var body: Data?
 
     public init(code: String, message: String, requestID: String? = nil, status: Int, action: String? = nil, region: String? = nil,
-                resourceName: String? = nil) {
+                resourceName: String? = nil, body: Data? = nil) {
         self.code = code
         self.message = message
         self.requestID = requestID
@@ -265,6 +280,7 @@ public struct AWSServiceError: LocalizedError, Sendable, Hashable {
         self.action = action
         self.region = region
         self.resourceName = resourceName
+        self.body = body
     }
 
     /// What went wrong, in a sentence with advice.

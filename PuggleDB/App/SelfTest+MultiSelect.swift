@@ -7,8 +7,9 @@ import PuggleDBKit
 /// in-memory samples and files of their own only: MongoDB's sample server (collections in a database of their own,
 /// dropped by the checks), the made-up PostgreSQL server (which runs no SQL: its reviews are read and closed), the
 /// made-up SQL Server, the Redis sample (databases 4, 9 and 10, flushed by the checks), and a SQLite database file made
-/// in the app's container and removed after. Check names start with "multiselect ". MariaDB's (MySQL windows') run
-/// against a live server, as the MariaDB self-test's "multiselect" area (SelfTest+MariaDBLive.swift).
+/// in the app's container and removed after, and the made-up DynamoDB account (SelfTest+DynamoDB.swift). Check names
+/// start with "multiselect ". MariaDB's (MySQL windows') run against a live server, as the MariaDB self-test's
+/// "multiselect" area (SelfTest+MariaDBLive.swift).
 extension SelfTest {
     static func checkMultiSelect(app: AppModel, from mongoWindow: MainWindowController) async {
         // The MongoDB window holds a connection, so the other kinds' windows open beside it rather than in its place.
@@ -35,6 +36,10 @@ extension SelfTest {
         if checks(.sqlite) {
             mongoWindow.bringForward()
             await checkSQLiteMultiSelect(app: app, from: mongoWindow)
+        }
+        if checks(.dynamoDB) {
+            mongoWindow.bringForward()
+            await checkDynamoDBMultiSelect(app: app, from: mongoWindow)
         }
         MenuBuilder.follow(.mongoDB)
         mongoWindow.bringForward()

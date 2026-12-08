@@ -19,6 +19,24 @@ final class StandInRecorder<Value: Sendable>: Sendable {
     var values: [Value] { storage.withLock { $0 } }
 }
 
+/// The time a stand-in goes by when a test moves it itself (`StandInHarness.with(clock:)`): it starts at the Mac's clock
+/// and stands still until `advance(by:)`.
+final class StandInTestClock: Sendable {
+    private let moment = OSAllocatedUnfairLock(initialState: Date())
+
+    init() {}
+
+    /// The time now, for the stand-in.
+    var now: @Sendable () -> Date {
+        { [moment] in moment.withLock { $0 } }
+    }
+
+    /// Moves the time on by `seconds`.
+    func advance(by seconds: TimeInterval) {
+        moment.withLock { $0 = $0.addingTimeInterval(seconds) }
+    }
+}
+
 /// A stand-in started in the test’s process in front of a scripted MySQL server (or a live one), with clients that
 /// check its TLS against its CA and the endpoint’s name.
 struct StandInHarness: Sendable {
@@ -28,22 +46,24 @@ struct StandInHarness: Sendable {
     /// The scripted server behind it, when there is one.
     let backend: StandInScriptedBackend?
 
-    /// Runs `body` with a stand-in for `clusters` in front of a scripted server, and stops both afterwards.
+    /// Runs `body` with a stand-in for `clusters` in front of a scripted server, and stops both afterwards. With `clock`,
+    /// the stand-in's failovers, reboots and pauses go by the test's own time.
     static func with(clusters: [AuroraStandInConfiguration.Cluster] = [.puggleDBTest],
                      backend settings: (inout StandInScriptedBackend.Settings) -> Void = { _ in },
-                     _ configure: (inout AuroraStandInConfiguration) -> Void = { _ in }, _ body: (StandInHarness) async throws -> Void) async throws {
+                     _ configure: (inout AuroraStandInConfiguration) -> Void = { _ in }, clock: StandInTestClock? = nil,
+                     _ body: (StandInHarness) async throws -> Void) async throws {
         let backend = try await StandInScriptedBackend.start(settings)
         defer { backend.stop() }
         var configuration = AuroraStandInConfiguration(backend: backend.backend, identity: .init(pkcs12Path: try AuroraStandInTestIdentity.file()),
                                                        clusters: clusters, wakeUpDelaySeconds: 0.5, failoverRefusalSeconds: 1)
         configure(&configuration)
-        try await run(configuration: configuration, backend: backend, body)
+        try await run(configuration: configuration, backend: backend, clock: clock, body)
     }
 
     /// Runs `body` with a stand-in for `configuration`, and stops it afterwards.
-    static func run(configuration: AuroraStandInConfiguration, backend: StandInScriptedBackend? = nil,
+    static func run(configuration: AuroraStandInConfiguration, backend: StandInScriptedBackend? = nil, clock: StandInTestClock? = nil,
                     _ body: (StandInHarness) async throws -> Void) async throws {
-        let standIn = AuroraStandIn(configuration: configuration)
+        let standIn = clock.map { AuroraStandIn(configuration: configuration, now: $0.now) } ?? AuroraStandIn(configuration: configuration)
         let endpoints = try await standIn.start()
         let harness = StandInHarness(standIn: standIn, endpoints: endpoints, configuration: configuration, backend: backend)
         do {

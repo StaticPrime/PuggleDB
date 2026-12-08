@@ -38,6 +38,9 @@ extension AppModel {
     /// The Amazon Redshift windows, the one in front first.
     var redshiftWindows: [RedshiftWindowController] { windows.compactMap { $0 as? RedshiftWindowController } }
 
+    /// The Amazon DynamoDB windows, the one in front first.
+    var dynamoDBWindows: [DynamoDBWindowController] { windows.compactMap { $0 as? DynamoDBWindowController } }
+
     /// Every MongoDB connection open in a window (connecting, connected or failed), the frontmost window's first.
     var mongoConnections: [OpenConnection] { mongoWindows.flatMap(\.workspace.connections) }
 
@@ -59,6 +62,11 @@ extension AppModel {
     /// A SQL connection (SQL Server's, Azure SQL Database's…), in whichever window has it.
     func openRelationalConnection(_ id: ConnectionProfile.ID) -> RelationalOpenConnection? {
         relationalWindows.lazy.compactMap { $0.workspace.connection(id) }.first
+    }
+
+    /// An Amazon DynamoDB connection, in whichever window has it.
+    func openDynamoDBConnection(_ id: ConnectionProfile.ID) -> DynamoDBOpenConnection? {
+        dynamoDBWindows.lazy.compactMap { $0.workspace.connection(id) }.first
     }
 
     /// The window a connection is open in (connecting, connected or failed), if any.
@@ -136,6 +144,7 @@ extension AppModel {
         case .sqlite: SQLiteWindowController(app: self)
         case .snowflake: SnowflakeWindowController(app: self)
         case .redshift: RedshiftWindowController(app: self)
+        case .dynamoDB: DynamoDBWindowController(app: self)
         }
     }
 
@@ -223,6 +232,7 @@ extension AppModel {
         for window in postgresWindows where window.workspace.connection(id) != nil { window.workspace.disconnect(id) }
         for window in redisWindows where window.workspace.connection(id) != nil { window.workspace.disconnect(id) }
         for window in relationalWindows where window.workspace.connection(id) != nil { window.workspace.disconnect(id) }
+        for window in dynamoDBWindows where window.workspace.connection(id) != nil { window.workspace.disconnect(id) }
     }
 
     // MARK: Saved queries
@@ -250,6 +260,7 @@ extension AppModel {
             case .sqlite: return "Open a SQLite database first: the query has no connection of its own."
             case .snowflake: return "Connect to a Snowflake account first: the query has no connection of its own."
             case .redshift: return "Connect to an Amazon Redshift cluster or workgroup first: the query has no connection of its own."
+            case .dynamoDB: return "Connect to Amazon DynamoDB first: the query has no connection of its own."
             default: return "Open a collection first: the query has no target of its own."
             }
         }
@@ -263,6 +274,7 @@ extension AppModel {
         case let window as PostgresWindowController: window.workspace.load(query)
         case let window as RedisWindowController: window.workspace.load(query)
         case let window as RelationalWindowController: window.workspace.load(query)
+        case let window as DynamoDBWindowController: window.workspace.load(query)
         default: "The query couldn’t be opened."
         }
     }
@@ -281,6 +293,7 @@ extension QueryBody {
         case .sqlite: .sqlite
         case .snowflake: .snowflake
         case .redshift: .redshift
+        case .dynamoDBPartiQL, .dynamoDBRequest: .dynamoDB
         }
     }
 }

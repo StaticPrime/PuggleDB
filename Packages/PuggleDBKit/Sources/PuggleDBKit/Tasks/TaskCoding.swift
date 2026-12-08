@@ -60,6 +60,7 @@ extension TaskDefinition.Job {
         case relationalScript, relationalExport, relationalImport, relationalCopy, relationalDump
         case sqlServerBackup, sqlServerRestore, sqlServerMaintenance
         case sqliteMaintenance, sqliteBackup
+        case dynamoDBExport, dynamoDBImport, dynamoDBCopy, dynamoDBBackup, dynamoDBPartiQL
     }
 
     public init(from decoder: any Decoder) throws {
@@ -91,6 +92,11 @@ extension TaskDefinition.Job {
         case "sqlServerMaintenance": self = .sqlServerMaintenance(try container.decode(SQLServerMaintenanceTask.self, forKey: .sqlServerMaintenance))
         case "sqliteMaintenance": self = .sqliteMaintenance(try container.decode(SQLiteMaintenanceTask.self, forKey: .sqliteMaintenance))
         case "sqliteBackup": self = .sqliteBackup(try container.decode(SQLiteBackupTask.self, forKey: .sqliteBackup))
+        case "dynamoDBExport": self = .dynamoDBExport(try container.decode(DynamoDBExportTask.self, forKey: .dynamoDBExport))
+        case "dynamoDBImport": self = .dynamoDBImport(try container.decode(DynamoDBImportTask.self, forKey: .dynamoDBImport))
+        case "dynamoDBCopy": self = .dynamoDBCopy(try container.decode(DynamoDBCopyTask.self, forKey: .dynamoDBCopy))
+        case "dynamoDBBackup": self = .dynamoDBBackup(try container.decode(DynamoDBBackupTask.self, forKey: .dynamoDBBackup))
+        case "dynamoDBPartiQL": self = .dynamoDBPartiQL(try container.decode(DynamoDBPartiQLTask.self, forKey: .dynamoDBPartiQL))
         default: throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "A task of a kind this version doesn’t know: \(kind).")
         }
     }
@@ -173,6 +179,21 @@ extension TaskDefinition.Job {
         case .sqliteBackup(let task):
             try container.encode("sqliteBackup", forKey: .kind)
             try container.encode(task, forKey: .sqliteBackup)
+        case .dynamoDBExport(let task):
+            try container.encode("dynamoDBExport", forKey: .kind)
+            try container.encode(task, forKey: .dynamoDBExport)
+        case .dynamoDBImport(let task):
+            try container.encode("dynamoDBImport", forKey: .kind)
+            try container.encode(task, forKey: .dynamoDBImport)
+        case .dynamoDBCopy(let task):
+            try container.encode("dynamoDBCopy", forKey: .kind)
+            try container.encode(task, forKey: .dynamoDBCopy)
+        case .dynamoDBBackup(let task):
+            try container.encode("dynamoDBBackup", forKey: .kind)
+            try container.encode(task, forKey: .dynamoDBBackup)
+        case .dynamoDBPartiQL(let task):
+            try container.encode("dynamoDBPartiQL", forKey: .kind)
+            try container.encode(task, forKey: .dynamoDBPartiQL)
         }
     }
 }

@@ -110,6 +110,8 @@ final class AppSettings {
     let snowflake: SnowflakeAppSettings
     /// Amazon Redshift's own settings (results, Run All), kept in the same defaults.
     let redshift: RedshiftAppSettings
+    /// Amazon DynamoDB's own settings (consistent reads, consumed capacity, Run All), kept in the same defaults.
+    let dynamoDB: DynamoDBAppSettings
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
@@ -118,6 +120,7 @@ final class AppSettings {
         sqlite = SQLiteAppSettings(defaults: defaults)
         snowflake = SnowflakeAppSettings(defaults: defaults)
         redshift = RedshiftAppSettings(defaults: defaults)
+        dynamoDB = DynamoDBAppSettings(defaults: defaults)
         defaults.register(defaults: [
             Key.showsConnectionManagerAtLaunch: true,
             Key.defaultResultView: ResultView.tree.rawValue,

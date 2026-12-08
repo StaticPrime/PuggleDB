@@ -46,8 +46,8 @@ extension SelfTest {
         let pastePage = if case .pasteOrManual(.redshift) = state.page { true } else { false }
         let offered = DatabaseKind.offered
         let logo = NSImage(named: DatabaseKind.redshift.logoName)?.size ?? .zero
-        check("editors: redshift: New Connection offers Amazon Redshift after Amazon Aurora MySQL, with its logo, and its tile opens the page to paste a connection string or set one up by hand",
-              DatabaseKind.redshift.isSupported && offered.firstIndex(of: .redshift) == offered.firstIndex(of: .auroraMySQL).map { $0 + 1 } && logo.width > 0
+        check("editors: redshift: New Connection offers Amazon Redshift after Amazon DynamoDB, with its logo, and its tile opens the page to paste a connection string or set one up by hand",
+              DatabaseKind.redshift.isSupported && offered.firstIndex(of: .redshift) == offered.firstIndex(of: .dynamoDB).map { $0 + 1 } && logo.width > 0
                   && logo.width == logo.height && pastePage,
               "\(offered.map(\.displayName)) logo \(logo)")
     }

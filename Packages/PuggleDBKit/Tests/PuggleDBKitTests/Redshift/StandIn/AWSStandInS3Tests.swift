@@ -1,3 +1,4 @@
+import AuroraStandIn
 import CryptoKit
 import Foundation
 import Testing
@@ -246,5 +247,40 @@ struct RedshiftStandInAWSS3Tests {
         #expect(RedshiftStandInS3API.byteRange("bytes=20-", size: 20) == .unsatisfiable)
         #expect(RedshiftStandInS3API.byteRange("bytes=0-1,4-5", size: 20) == .whole)
         #expect(RedshiftStandInS3API.byteRange("items=0-1", size: 20) == .whole)
+    }
+
+    @Test("A request whose Host names one of the store's buckets, as AWS's names reach a stand-in through a proxy or a tunnel, is virtual-hosted: ListObjectsV2 and GetObject take the bucket from the host and the whole path as the key, signed for that host; S3's own name stays path-style, as does a host naming a bucket the store doesn't have: catches DynamoDB's S3 reader, which sends virtual-hosted requests by AWS's names, read as ListBuckets")
+    func virtualHosted() async throws {
+        let hosts: [(String, String?)] = [
+            ("puggledb-test-data.s3.us-east-1.amazonaws.com", "puggledb-test-data"), ("a.b.s3-fips.us-east-1.amazonaws.com", "a.b"),
+            ("logs.s3.dualstack.eu-west-1.amazonaws.com:443", "logs"), ("old.s3.amazonaws.com", "old"), ("my.s3.data.s3.us-east-1.amazonaws.com", "my.s3.data"),
+            ("data.s3.cn-north-1.amazonaws.com.cn", "data"), ("s3.us-east-1.amazonaws.com", nil), ("s3.amazonaws.com", nil),
+            ("dynamodb.us-east-1.amazonaws.com", nil), ("127.0.0.1:4566", nil), ("bucket.s3.example.com", nil),
+        ]
+        for (host, bucket) in hosts {
+            #expect(RedshiftStandInS3Store.bucket(inHost: host) == bucket, "\(host)")
+        }
+        try await Support.withStandIn { standIn, host in
+            #expect(host.objectStore.put(Data("pk\n1\n".utf8), at: "s3://\(Self.bucket)/puggledb/virtual.csv"))
+            #expect(host.objectStore.virtualHostedBucket("no-such-bucket.s3.us-east-1.amazonaws.com") == nil)
+            let keys = standIn.configuration.credentials
+            let region = standIn.configuration.region
+            let virtualHost = "\(Self.bucket).s3.\(region).amazonaws.com"
+            func get(_ path: String, query: [(name: String, value: String)] = [], host: String) async -> StandInHTTPServer.Response {
+                let date = Date()
+                let headers = [("x-amz-date", AWSRequestSignature.amzDate(date)), ("x-amz-content-sha256", RedshiftStandInS3Signature.hex(SHA256.hash(data: Data())))]
+                let authorization = AWSRequestSignature.authorization(method: "GET", path: path, query: query, headers: [("host", host)] + headers, body: Data(),
+                                                                      credentials: keys, region: region, service: "s3", date: date)
+                return await standIn.respond(to: StandInHTTPServer.Request(method: "GET", path: path, query: query,
+                                                                           headers: [("Host", host)] + headers + [("Authorization", authorization)]))
+            }
+            let listing = await get("/", query: [("list-type", "2"), ("prefix", "puggledb/virtual")], host: virtualHost)
+            let text = String(decoding: listing.body, as: UTF8.self)
+            #expect(listing.status == 200 && Self.values("Name", in: text) == [Self.bucket] && Self.values("Key", in: text) == ["puggledb/virtual.csv"], "\(text)")
+            let object = await get("/puggledb/virtual.csv", host: virtualHost)
+            #expect(object.status == 200 && object.body == Data("pk\n1\n".utf8))
+            let pathStyle = await get("/\(Self.bucket)/puggledb/virtual.csv", host: "s3.\(region).amazonaws.com")
+            #expect(pathStyle.status == 200 && pathStyle.body == Data("pk\n1\n".utf8))
+        }
     }
 }

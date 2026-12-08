@@ -33,7 +33,9 @@ final class StandInMySQLClient: Sendable {
         let queue = DispatchQueue(label: "AuroraStandIn.client")
         let mailbox = StandInClientTLSMailbox(tls: tls.map { StandInFraming.clientTLS($0, queue: queue) })
         guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { throw StandInWireError("\(port) isn’t a port.") }
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: StandInFraming.clientParameters(mailbox: mailbox))
+        // From a free local port of its own (`LoopbackConnection`), not one the system remembers for this port.
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort,
+                                      using: LoopbackConnection.ownLocalPort(StandInFraming.clientParameters(mailbox: mailbox), to: NWEndpoint.Host(host)))
         let ready = StandInLatch<Void>()
         connection.stateUpdateHandler = { state in
             switch state {

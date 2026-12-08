@@ -205,14 +205,21 @@ struct SnowflakeSSHTunnelTests {
 
     @Test("A connection that never says where it goes is dropped, and a channel the SSH server doesn't open in time is given up")
     func waits() async throws {
+        // The handshake's limit counts from the connection's arrival, and a busy Mac can take longer than a short one to
+        // go through the greeting, the sign-in and the request: the silent connection has a front with a short limit of
+        // its own, and the slow one a front whose handshake has room and whose channel limit is short.
+        let hurried = try await Self.front(limits: SnowflakeSSHFront.Limits(handshake: .milliseconds(300)), asked: LockedValue([]), closed: LockedValue(false))
+        defer { Task { await hurried.stop() } }
+        let silent = try await SnowflakeRawClient.connect(port: hurried.port)
+        #expect(await silent.ends())
+        // The dropped connection is forgotten.
+        #expect(try await Live.eventually { hurried.connectionCount == 0 })
+
         let asked = LockedValue<[String]>([])
         let closed = LockedValue(false)
-        let limits = SnowflakeSSHFront.Limits(handshake: .milliseconds(300), channel: .milliseconds(300))
+        let limits = SnowflakeSSHFront.Limits(handshake: .seconds(30), channel: .milliseconds(300))
         let front = try await Self.front(limits: limits, asked: asked, closed: closed) { _, _ in try await Task.sleep(for: .seconds(30)) }
         defer { Task { await front.stop() } }
-        let silent = try await SnowflakeRawClient.connect(port: front.port)
-        #expect(await silent.ends())
-
         let slow = try await SnowflakeRawClient.connect(port: front.port)
         #expect(try await Self.signIn(slow, front) == [0x01, 0x00])
         let name = Array("slow.example.com".utf8)
@@ -232,30 +239,9 @@ final class SnowflakeRawClient: Sendable {
         self.connection = connection
     }
 
+    /// A connection to `port` on 127.0.0.1 from a free local port of its own (`LoopbackConnection`), ready.
     static func connect(port: UInt16) async throws -> SnowflakeRawClient {
-        let connection = NWConnection(host: .ipv4(.loopback), port: try #require(NWEndpoint.Port(rawValue: port)), using: .tcp)
-        let waiting = LockedValue<CheckedContinuation<Void, any Error>?>(nil)
-        let take: @Sendable () -> CheckedContinuation<Void, any Error>? = {
-            waiting.withLock { value in
-                defer { value = nil }
-                return value
-            }
-        }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            waiting.set(continuation)
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready: take()?.resume()
-                case .failed(let error), .waiting(let error):
-                    connection.cancel()
-                    take()?.resume(throwing: error)
-                case .cancelled: take()?.resume(throwing: CancellationError())
-                default: break
-                }
-            }
-            connection.start(queue: DispatchQueue(label: "SnowflakeRawClient"))
-        }
-        return SnowflakeRawClient(connection: connection)
+        SnowflakeRawClient(connection: try await LoopbackConnection.connect(to: port, queue: DispatchQueue(label: "SnowflakeRawClient")))
     }
 
     func send(_ bytes: [UInt8]) async throws {
@@ -279,14 +265,19 @@ final class SnowflakeRawClient: Sendable {
         }
     }
 
-    /// Whether the other side ends the connection (within the suite's time limit) without sending more.
+    /// Whether the other side ends the connection (within the suite's time limit) without sending more. The time limit
+    /// cancels the wait, so a connection that's never ended fails the test rather than holding the run.
     func ends() async -> Bool {
-        let ended = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { data, _, isComplete, error in
-                continuation.resume(returning: (data ?? Data()).isEmpty && (isComplete || error != nil))
+        let ended = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { data, _, isComplete, error in
+                    continuation.resume(returning: (data ?? Data()).isEmpty && (isComplete || error != nil))
+                }
             }
+        } onCancel: { [connection] in
+            connection.cancel()
         }
         connection.cancel()
-        return ended
+        return ended && !Task.isCancelled
     }
 }

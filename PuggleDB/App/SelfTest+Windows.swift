@@ -372,6 +372,12 @@ extension SelfTest {
             await checkRedshiftOffline(app: app, from: mongoWindow)
         }
 
+        // MARK: Amazon DynamoDB windows
+        if checks(.dynamoDB) {
+            mongoWindow.bringForward()
+            await checkDynamoDBOffline(app: app, from: mongoWindow)
+        }
+
         // MARK: What SQL windows share
         if checks(.sqlServer) || checks(.mySQL) { await checkRelationalShell(app: app) }
         if checks(.mySQL) || checks(.mariaDB) || checks(.postgreSQL) { await checkConsoleManualCommits(app: app) }

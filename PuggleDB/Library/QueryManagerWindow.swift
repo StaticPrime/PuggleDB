@@ -269,6 +269,8 @@ private struct QueryList: View {
         case .sqlite: "internaldrive"
         case .snowflake: "snowflake"
         case .redshift: "chart.bar.xaxis"
+        case .dynamoDBPartiQL: "text.word.spacing"
+        case .dynamoDBRequest: "magnifyingglass"
         }
     }
 }

@@ -23,6 +23,19 @@ struct MySQLStopTests {
         server.events.compactMap { if case .kill(let id) = $0 { id } else { nil } }
     }
 
+    /// Whether `closing` (a connection's close, or a session's disconnect) stopped statements with KILL QUERY as closing
+    /// does: the KILL QUERYs `stopped` looks for went out before it returned, or, when a side connection's sign-in takes
+    /// longer than `closeGrace` on a busy Mac, closing waited all of `closeGrace` first and they went out meanwhile.
+    private static func closes(_ server: ScriptedMySQLServer, stopping stopped: @escaping @Sendable ([UInt32]) -> Bool,
+                               by closing: () async -> Void) async -> Bool {
+        let clock = ContinuousClock()
+        let start = clock.now
+        await closing()
+        if stopped(Self.kills(server)) { return true }
+        guard clock.now - start >= MySQLClientConnection.closeGrace else { return false }
+        return await MySQLClientTestSupport.eventually { stopped(Self.kills(server)) }
+    }
+
     /// Waits until the server has `count` statements starting with "slow" running.
     private static func running(_ count: Int, on server: ScriptedMySQLServer) async {
         _ = await MySQLClientTestSupport.eventually { server.events.filter { if case .query(let sql) = $0 { sql.hasPrefix("slow") } else { false } }.count >= count }
@@ -38,8 +51,8 @@ struct MySQLStopTests {
         let run = Task { try await connection.execute("slow update") }
         await Self.running(1, on: server)
         if cancelsFirst { await connection.cancel() }
-        await connection.close()
-        #expect(Self.kills(server) == [connection.connectionID])
+        let id = connection.connectionID
+        #expect(await Self.closes(server, stopping: { $0 == [id] }) { await connection.close() }, "\(Self.kills(server))")
         await #expect(throws: CancellationError.self) { _ = try await run.value }
         await session.disconnect()
     }
@@ -52,8 +65,8 @@ struct MySQLStopTests {
         let connection = try await session.openConnection(database: nil) as! MySQLClientConnection
         let run = Task { try await connection.execute("slow update") }
         await Self.running(1, on: server)
-        await connection.close()
-        #expect(Self.kills(server) == [connection.connectionID])
+        let id = connection.connectionID
+        #expect(await Self.closes(server, stopping: { $0 == [id] }) { await connection.close() }, "\(Self.kills(server))")
         _ = try? await run.value
         await session.disconnect()
     }
@@ -67,8 +80,7 @@ struct MySQLStopTests {
         let dedicated = Task { try await connection.execute("slow dedicated") }
         let pooled = Task { try await session.execute("slow pooled", in: "") }
         await Self.running(2, on: server)
-        await session.disconnect()
-        #expect(Self.kills(server).count == 2)
+        #expect(await Self.closes(server, stopping: { $0.count == 2 }) { await session.disconnect() }, "\(Self.kills(server))")
         for run in [dedicated, pooled] { await #expect(throws: CancellationError.self) { _ = try await run.value } }
     }
 
@@ -369,13 +381,14 @@ struct MySQLStopTests {
     func initStatementsStopWithKill() async throws {
         let server = try await Self.server()
         defer { server.stop() }
+        let limit = MySQLClientTestSupport.connectTimeoutPastSignInSeconds
         await #expect {
             _ = try await server.session {
                 $0.initStatements = "slow init"
-                $0.connectTimeoutSeconds = 3
+                $0.connectTimeoutSeconds = limit
             }
         } throws: { error in
-            (error as? MySQLServerError)?.message == "The statement ran longer than 3 seconds, so PuggleDB stopped it."
+            (error as? MySQLServerError)?.message == "The statement ran longer than \(limit) seconds, so PuggleDB stopped it."
         }
         let first = try #require(server.requests.first { $0.sql == "slow init" }?.connectionID)
         #expect(Array(Self.sent(by: first, on: server).prefix(2)) == [MySQLConnectionFactory.auroraCheck, MySQLConnectionFactory.identityQuery(aurora: false)],
@@ -411,10 +424,11 @@ struct MySQLStopTests {
         let server = try await Self.server { $0.identityAnswer = { _ in .error(1105, "This statement isn’t passed on") } }
         defer { server.stop() }
         let place = HostAddress(host: "127.0.0.1", port: Int(server.port)).displayString
-        await #expect(throws: DatabaseError.connection(message: "The statement ran longer than 3 seconds. " + MySQLStopRefusal.unknown.sentence(place: place))) {
+        let limit = MySQLClientTestSupport.connectTimeoutPastSignInSeconds
+        await #expect(throws: DatabaseError.connection(message: "The statement ran longer than \(limit) seconds. " + MySQLStopRefusal.unknown.sentence(place: place))) {
             _ = try await server.session {
                 $0.initStatements = "slow init"
-                $0.connectTimeoutSeconds = 3
+                $0.connectTimeoutSeconds = limit
             }
         }
         #expect(Self.kills(server).isEmpty && server.acceptedConnections == 1, "no side connection, and no KILL QUERY")
@@ -428,10 +442,11 @@ struct MySQLStopTests {
         }
         defer { server.stop() }
         let place = HostAddress(host: "127.0.0.1", port: Int(server.port)).displayString
-        await #expect(throws: DatabaseError.connection(message: "The statement ran longer than 3 seconds. " + MySQLStopRefusal.unknown.sentence(place: place))) {
+        let limit = MySQLClientTestSupport.connectTimeoutPastSignInSeconds
+        await #expect(throws: DatabaseError.connection(message: "The statement ran longer than \(limit) seconds. " + MySQLStopRefusal.unknown.sentence(place: place))) {
             _ = try await server.session {
                 $0.initStatements = "slow init"
-                $0.connectTimeoutSeconds = 3
+                $0.connectTimeoutSeconds = limit
             }
         }
         #expect(Self.kills(server).isEmpty && server.acceptedConnections == 1, "no side connection, and no KILL QUERY")

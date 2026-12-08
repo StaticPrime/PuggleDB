@@ -175,10 +175,13 @@ struct MySQLNetworkProxyTests {
                              secrets: ConnectionSecrets(proxyPassword: user.isEmpty ? nil : "pass"))
         }
         let asked = wanting.received.count
-        #expect(await NetworkTransport.httpProxyWantsCredentials(try proxy(.httpConnect, wanting.port), target: target))
+        // The check answers as soon as the proxy does; the room is for a busy Mac, where its three seconds have run out
+        // before the 407 was read. Its time limit is the silent proxy's, below.
+        let room = Duration.seconds(30)
+        #expect(await NetworkTransport.httpProxyWantsCredentials(try proxy(.httpConnect, wanting.port), target: target, limit: room))
         #expect(wanting.received.dropFirst(asked).first.map { String(decoding: $0, as: UTF8.self) }
             == "CONNECT db.proxy.test:3306 HTTP/1.1\r\nHost: db.proxy.test:3306\r\n\r\n")
-        #expect(await NetworkTransport.httpProxyWantsCredentials(try proxy(.httpConnect, wanting.port), target: HostAddress(host: "::1", port: 3306)))
+        #expect(await NetworkTransport.httpProxyWantsCredentials(try proxy(.httpConnect, wanting.port), target: HostAddress(host: "::1", port: 3306), limit: room))
         #expect(!(await NetworkTransport.httpProxyWantsCredentials(try proxy(.httpConnect, wanting.port, user: "pug"), target: target)))
         #expect(!(await NetworkTransport.httpProxyWantsCredentials(try proxy(.socks5, wanting.port), target: target)))
         let open = try await MySQLRawServer.start(.answers(Array("HTTP/1.1 200 Connection established\r\n\r\n".utf8)))
@@ -318,8 +321,8 @@ final class ScriptedSOCKSProxy: Sendable {
                 try await Self.write(client, [5, reply, 0, 1, 0, 0, 0, 0, 0, 0])
                 return client.cancel()
             }
-            let target = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: targetPort) ?? .any, using: .tcp)
-            target.start(queue: DispatchQueue(label: "ScriptedSOCKSProxy.target"))
+            // From a free local port of its own (`LoopbackConnection`), and ready before the reply.
+            let target = try await LoopbackConnection.connect(to: targetPort, queue: DispatchQueue(label: "ScriptedSOCKSProxy.target"))
             let first = waitsForTarget ? try await Self.receive(target) : []
             try await Self.write(client, [5, 0, 0, 1, 127, 0, 0, 1, UInt8(targetPort >> 8), UInt8(targetPort & 0xFF)] + first)
             Self.pump(from: client, to: target)

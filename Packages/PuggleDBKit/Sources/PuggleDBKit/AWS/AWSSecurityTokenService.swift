@@ -40,13 +40,18 @@ public struct AWSSecurityTokenService: Sendable {
     }
 
     /// Credentials for `roleARN`, asked for with `credentials` (`AssumeRole`, signed), as a profile that takes on a
-    /// role does; `externalID` when the role’s trust policy asks for one. Throws `AWSServiceError` with a sentence when
-    /// the keys may not take on the role.
-    public func assumeRole(roleARN: String, sessionName: String, externalID: String? = nil, durationSeconds: Int? = nil, region: String,
-                           credentials: AWSCredentials) async throws -> AWSTemporaryCredentials {
+    /// role does; `externalID` when the role’s trust policy asks for one, and an MFA device's `serialNumber` with the
+    /// `tokenCode` it shows (six digits) when it asks for MFA. Throws `AWSServiceError` with a sentence when the keys may
+    /// not take on the role.
+    public func assumeRole(roleARN: String, sessionName: String, externalID: String? = nil, durationSeconds: Int? = nil, serialNumber: String? = nil,
+                           tokenCode: String? = nil, region: String, credentials: AWSCredentials) async throws -> AWSTemporaryCredentials {
         var parameters: [(name: String, value: String)] = [("RoleArn", roleARN), ("RoleSessionName", Self.sessionName(sessionName))]
         if let externalID, !externalID.isEmpty { parameters.append(("ExternalId", externalID)) }
         if let durationSeconds { parameters.append(("DurationSeconds", String(durationSeconds))) }
+        if let serialNumber, !serialNumber.isEmpty, let tokenCode {
+            parameters.append(("SerialNumber", serialNumber))
+            parameters.append(("TokenCode", tokenCode))
+        }
         let result = try await http.query(service: "sts", version: Self.version, action: "AssumeRole", parameters, region: region,
                                           credentials: credentials)
         return try Self.credentials(in: result, action: "sts:AssumeRole", region: region)
@@ -75,6 +80,17 @@ public struct AWSSecurityTokenService: Sendable {
                                        assumedRoleARN: result.child("AssumedRoleUser")?.string("Arn"))
     }
 
+    /// Whether `code` is an MFA code AWS STS takes: exactly six digits.
+    public static func isMFACode(_ code: String) -> Bool {
+        code.count == 6 && code.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    /// Whether AWS STS refused an MFA code (an access denial that says MultiFactorAuthentication failed), so another
+    /// code may work where the same one won't.
+    static func refusedMFACode(_ error: AWSServiceError) -> Bool {
+        error.isAccessDenied && error.message.range(of: "MultiFactorAuthentication", options: .caseInsensitive) != nil
+    }
+
     /// A role session’s name as AWS takes it: 2 to 64 of letters, digits and `+=,.@-`, others made `-`; "PuggleDB" for
     /// one too short.
     static func sessionName(_ name: String) -> String {
@@ -93,11 +109,24 @@ public struct AWSTemporaryCredentials: Hashable, Sendable {
     public var expiration: Date
     /// The role session they belong to (`arn:aws:sts::123456789012:assumed-role/Analyst/alice`), when AWS says.
     public var assumedRoleARN: String?
+    /// The AWS account they belong to, when their source says (IAM Identity Center, a console sign-in); nil otherwise.
+    public var accountID: String?
 
-    public init(credentials: AWSCredentials, expiration: Date, assumedRoleARN: String? = nil) {
+    public init(credentials: AWSCredentials, expiration: Date, assumedRoleARN: String? = nil, accountID: String? = nil) {
         self.credentials = credentials
         self.expiration = expiration
         self.assumedRoleARN = assumedRoleARN
+        self.accountID = accountID
+    }
+
+    /// The account they belong to: the source's, else the one the role session's ARN names
+    /// (`arn:aws:sts::123456789012:assumed-role/…`); nil when neither says.
+    public var account: String? {
+        if let accountID, !accountID.isEmpty { return accountID }
+        guard let arn = assumedRoleARN else { return nil }
+        let parts = arn.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count >= 6, parts[0] == "arn", parts[4].count == 12, parts[4].allSatisfy(\.isNumber) else { return nil }
+        return String(parts[4])
     }
 
     /// Whether they still work at `date` with `margin` seconds to spare, so a request signed with them won’t reach AWS

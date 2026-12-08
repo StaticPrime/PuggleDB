@@ -4,12 +4,12 @@ import PuggleDBKit
 
 /// GZIP (RFC 1952) for COPY's GZIP files and UNLOAD's: written here as one member around a raw DEFLATE stream, read
 /// with PuggleDBKit's own decoder (`RedisDecompressDeflate.gunzip`), which checks each member's CRC-32 and size.
-enum RedshiftStandInGzip {
+package enum RedshiftStandInGzip {
     /// The most a COPY file may decompress to: the stand-in keeps files in memory.
-    static let limit = 256 << 20
+    package static let limit = 256 << 20
 
     /// `data` as a GZIP file: no file name, time 0, so the same data always gives the same bytes.
-    static func gzip(_ data: Data) -> Data {
+    package static func gzip(_ data: Data) -> Data {
         var output = Data([0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03])
         output.append(deflate(data))
         var crc = RedisDecompressChecksum.crc32(data).littleEndian
@@ -21,7 +21,7 @@ enum RedshiftStandInGzip {
 
     /// What a GZIP file holds, all its members one after another; nil when it isn't GZIP, is damaged, or decompresses to
     /// more than `limit` bytes.
-    static func gunzip(_ data: Data, limit: Int = limit) -> Data? {
+    package static func gunzip(_ data: Data, limit: Int = limit) -> Data? {
         try? RedisDecompressDeflate.gunzip(Array(data), limit: limit)
     }
 

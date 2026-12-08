@@ -210,28 +210,31 @@ struct AuroraStandInFrontTests {
 
     @Test("A failover drops the cluster’s connections, refuses new ones for its window, then the writer endpoint reaches the old writer for a while: catches clients never tested against a failover")
     func failover() async throws {
-        // A refusal window long enough that a busy machine still tries a connection inside it.
+        // The stand-in's time moves only when the test moves it, so each connection falls in the window it's meant for
+        // however long a busy Mac takes to sign in.
+        let clock = StandInTestClock()
         try await StandInHarness.with({ configuration in
             configuration.failoverRefusalSeconds = 3
             configuration.staleWriterSeconds = 2
-        }) { harness in
+        }, clock: clock) { harness in
             let writer = harness.configuration.writerEndpoint(of: Self.test)
             let before = try await harness.signedIn(writer)
-            let failedOver = Date()
             await harness.standIn.failover(cluster: "puggledb-test", to: nil)
             #expect(harness.standIn.writer(of: "puggledb-test") == "puggledb-test-instance-2")
             await #expect(throws: (any Error).self) { try await before.query("SELECT 1") }
             before.close()
             await #expect(throws: (any Error).self) { try await harness.signedIn(writer) }
             #expect(await harness.waitFor { $0 == .refused(endpoint: writer, reason: "the cluster is failing over") })
-            try await Task.sleep(for: .seconds(max(0, 3.1 - Date().timeIntervalSince(failedOver))))
+            // 3.1 seconds on: past the refusals, while the writer endpoint still reaches the old writer.
+            clock.advance(by: 3.1)
             for _ in 0..<2 {
                 let stale = try await harness.signedIn(writer)
                 #expect(try await stale.query("SELECT @@aurora_server_id, @@innodb_read_only").first?.scalar
                     == "SELECT 'puggledb-test-instance-1' AS `@@aurora_server_id`, 1 AS `@@innodb_read_only`")
                 await stale.quit()
             }
-            try await Task.sleep(for: .seconds(max(0, 5.1 - Date().timeIntervalSince(failedOver))))
+            // 5.1 seconds on: past the stale writer's two seconds.
+            clock.advance(by: 2)
             let fresh = try await harness.signedIn(writer)
             #expect(try await fresh.query("SELECT @@aurora_server_id, @@innodb_read_only").first?.scalar
                 == "SELECT 'puggledb-test-instance-2' AS `@@aurora_server_id`, 0 AS `@@innodb_read_only`")

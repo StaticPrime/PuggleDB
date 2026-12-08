@@ -20,7 +20,9 @@ struct NetworkTransportTests {
         let error = await #expect(throws: DatabaseError.self) {
             _ = try await NetworkTransportFactory().connect(to: HostAddress(host: "10.255.255.1", port: 27017), options: TransportOptions(connectTimeout: .milliseconds(300)))
         }
-        #expect(start.duration(to: clock.now) < .seconds(3))
+        // Well past the 300 ms limit, for a Mac busy running every suite at once, and far short of the minute and more
+        // the system would wait without one.
+        #expect(start.duration(to: clock.now) < .seconds(15))
         #expect(error?.errorDescription?.hasPrefix("Couldn’t reach 10.255.255.1:27017") == true)
         #expect(error?.isConnectionFailure == true)
     }

@@ -32,6 +32,8 @@ enum MenuBuilder {
     typealias F = SnowflakeWindowController
     /// Amazon Redshift's own commands.
     typealias A = RedshiftWindowController
+    /// Amazon DynamoDB's commands: its window's, and its areas' (`DynamoDBWindowController.kindMenuItems`).
+    typealias D = DynamoDBWindowController
 
     static func item(_ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command,
                      symbol: String? = nil) -> NSMenuItem {
@@ -57,7 +59,7 @@ enum MenuBuilder {
     /// The items the SQL windows' areas add to a menu, after a separator (nothing when they add none): the shared areas'
     /// once, then each kind's own areas'.
     private static func areaItems(_ menu: TopMenu) -> [NSMenuItem] {
-        let kinds = S.kindMenuItems + M.kindMenuItems + L.kindMenuItems + F.kindMenuItems + A.kindMenuItems
+        let kinds = S.kindMenuItems + M.kindMenuItems + L.kindMenuItems + F.kindMenuItems + A.kindMenuItems + D.kindMenuItems
         let items = (Q.sharedAreaMenuItems + kinds).filter { $0.menu == menu }.map(\.item)
         return items.isEmpty ? [] : [.separator()] + items
     }
@@ -661,6 +663,8 @@ extension MenuBuilder {
         .sqlite: [#selector(ResultActions.copyValue(_:))],
         .snowflake: [#selector(ResultActions.copyValue(_:))],
         .redshift: [#selector(ResultActions.copyValue(_:))],
+        // What a DynamoDB table tab's items views answer: the Items area says (`DynamoDBWindowController.itemsViewActions`).
+        .dynamoDB: D.itemsViewActions,
     ]
 
     /// Menus and commands named for MongoDB (their titles as built), and what the other kinds' windows call them: a
@@ -712,6 +716,21 @@ extension MenuBuilder {
             "Explain": "Show Estimated Plan", "Explain Analyze": "Show Actual Plan", "CREATE OR ALTER": "CREATE OR REPLACE", "EXECUTE": "CALL",
             "Stored Procedure…": "Procedure…", "Security": "Users, Groups and Roles",
         ],
+        // A DynamoDB window's Table and Item menus, and the shared commands its tabs answer, in DynamoDB's words.
+        .dynamoDB: [
+            "Collection": "Table", "Document": "Item", "Open Collection in New Tab": "Open Table in New Tab", "Open in New Tab": "Open Table",
+            "New Console": "New PartiQL Console", "Import…": "Import Items…", "Export…": "Export Items…",
+            "Add Collection…": "Create Table…", "Drop Collection…": "Delete Table…", "Clear Collection…": "Delete All Items…",
+            "Duplicate Collection…": "Duplicate Table…", "Copy Collection": "Copy Table", "Paste Collections…": "Paste Tables…",
+            "Insert Document…": "Add Item…", "View Document (JSON)…": "View Item (JSON)…", "Edit Document (JSON)…": "Edit Item (JSON)…",
+            "Duplicate Document": "Duplicate Item", "Delete Document…": "Delete Item…", "Update Documents…": "Update Items…",
+            "Delete Documents…": "Delete Items…", "Add Field / Value…": "Add Attribute…", "Rename Field…": "Rename Attribute…",
+            "Remove Field…": "Remove Attribute…", "Add Field to Query": "Add Attribute to Filter",
+            "Add Field to Projection": "Add Attribute to Projection", "Copy Field": "Copy Attribute", "Copy Field Path": "Copy Attribute Path",
+            "Copy Document": "Copy Item", "Paste Documents": "Paste Items", "Count Documents": "Count Items", "Clear Query": "Clear Filter",
+            "Run Query": "Run", "Run Entire Script": "Run All", "Show Visual Query Builder": "Show Query Builder",
+            "Filter Explorer…": "Filter Tables…",
+        ],
     ]
 
     /// What a kind's windows call a command whose title as built is `title`, as the menu bar names it in them: Script As
@@ -723,7 +742,7 @@ extension MenuBuilder {
     /// Each kind of window, and the window controller class that answers its commands.
     private static let windowClasses: [(kind: DatabaseKind, controller: AnyClass)] = [
         (.mongoDB, W.self), (.postgreSQL, P.self), (.redis, R.self), (.sqlServer, S.self), (.mySQL, M.self), (.sqlite, L.self),
-        (.snowflake, F.self), (.redshift, A.self),
+        (.snowflake, F.self), (.redshift, A.self), (.dynamoDB, D.self),
     ]
 
     /// The window kinds the menu bar can follow.

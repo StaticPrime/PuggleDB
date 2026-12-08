@@ -51,7 +51,15 @@ let package = Package(
         .target(name: "RedshiftStandIn", dependencies: ["PuggleDBKit", "AuroraStandIn"]),
         // The Redshift stand-in on its own, for the live suites and the app to run against.
         .executableTarget(name: "redshift-standin", dependencies: ["RedshiftStandIn"]),
-        .testTarget(name: "PuggleDBKitTests", dependencies: ["PuggleDBKit", "AuroraStandIn", "RedshiftStandIn"], resources: [.copy("Fixtures")]),
+        // A local DynamoDB stand-in for tests: a front that plays Amazon DynamoDB's edge over DynamoDB local. It checks
+        // signatures the way AWS does, keeps each account's tables in each region apart, writes the request's region and
+        // account into ARNs, and answers what DynamoDB local lacks. It isn't a product, so the app never links it. It
+        // shares the Aurora stand-in's HTTP server and request check, and the Redshift stand-in's fake AWS (AWS STS, IAM
+        // Identity Center, the test identity providers and Amazon S3).
+        .target(name: "DynamoDBStandIn", dependencies: ["PuggleDBKit", "AuroraStandIn", "RedshiftStandIn"]),
+        // The DynamoDB stand-in on its own, for the live runs the README describes (Tests).
+        .executableTarget(name: "dynamodb-standin", dependencies: ["DynamoDBStandIn"]),
+        .testTarget(name: "PuggleDBKitTests", dependencies: ["PuggleDBKit", "AuroraStandIn", "RedshiftStandIn", "DynamoDBStandIn"], resources: [.copy("Fixtures")]),
         .testTarget(name: "PuggleUpdateTests", dependencies: ["PuggleUpdate"]),
     ]
 )

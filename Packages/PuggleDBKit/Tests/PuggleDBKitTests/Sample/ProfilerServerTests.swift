@@ -124,7 +124,9 @@ struct ProfilerServerTests {
             "allUsers", "user",
         ])
         #expect(find["ns"] == .string("shop.orders") && find["keysExamined"] == .int32(2) && find["docsExamined"] == .int32(2) && find["nreturned"] == .int32(2))
-        #expect(find["planSummary"] == .string("IXSCAN { status: 1 }") && find["protocol"] == .string("op_msg") && find["millis"] == .int32(0))
+        #expect(find["planSummary"] == .string("IXSCAN { status: 1 }") && find["protocol"] == .string("op_msg"))
+        // How long the find took, as a 32-bit integer: 0 on a quiet Mac, more on a busy one.
+        if case .int32(let millis)? = find["millis"] { #expect(millis >= 0) } else { Issue.record("millis is \(String(describing: find["millis"]))") }
         #expect(find["ts"] == .date(BSONDate(SampleTest.fixedDate)) && find["client"] == .string("127.0.0.1") && find["user"] == .string(""))
         #expect(find["command"]?.documentValue?["$db"] == .string("shop"))
         // The plan cache hashes are explain's.

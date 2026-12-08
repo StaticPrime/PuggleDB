@@ -252,6 +252,14 @@ final class RelationalResultsGridModel {
     @ObservationIgnored var rowsWriter: ((RelationalRowsTextRequest) -> String)?
     /// ⌘C puts the column names before whole rows (a console, when its kind's Settings say so).
     @ObservationIgnored var copiesHeaders = false
+    /// What a nil cell shows and what ⌘C copies for it: NULL in the SQL kinds; a kind whose rows can lack a column
+    /// altogether (DynamoDB’s items) shows those cells empty. Set before the rows are shown.
+    @ObservationIgnored var missingText = "NULL"
+    /// The tooltip of a nil cell; nil shows `missingText`.
+    @ObservationIgnored var missingHelp: String?
+    /// What Copy As calls the INSERTs rows are copied as: SQL INSERT, unless the kind’s INSERTs are in a language of
+    /// their own (DynamoDB’s PartiQL).
+    @ObservationIgnored var insertsTitle = RelationalCopyFormat.sqlInsert.title
 
     /// The window, for the value editor’s sheet.
     @ObservationIgnored weak var hostWindow: NSWindow?
@@ -386,12 +394,12 @@ final class RelationalResultsGridModel {
         return (shown.map { columns[$0].column }, values)
     }
 
-    /// What ⌘C copies: the focused cells’ values, a line each (NULL as NULL), or with whole rows selected, the rows as
+    /// What ⌘C copies: the focused cells’ values, a line each (NULL as `missingText`), or with whole rows selected, the rows as
     /// tab-separated values (spreadsheets read them), without a header unless `copiesHeaders`.
     func copyText() -> String? {
         guard !selectedRows.isEmpty else { return nil }
         if let focusedColumn {
-            return selectedRows.map { value(row: $0, column: focusedColumn) ?? "NULL" }.joined(separator: "\n")
+            return selectedRows.map { value(row: $0, column: focusedColumn) ?? missingText }.joined(separator: "\n")
         }
         return text(rows: selectedRows, format: .tsv, includesHeader: copiesHeaders)
     }

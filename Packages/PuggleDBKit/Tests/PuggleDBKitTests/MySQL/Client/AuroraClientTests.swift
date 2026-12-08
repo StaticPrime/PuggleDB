@@ -153,14 +153,14 @@ struct AuroraClientTests {
     @Test("A greeting held while a paused serverless instance wakes is waited for, and the wait is reported: catches a wake-up cut off as a failure")
     func wakeUp() async throws {
         let server = try await ScriptedMySQLServer.start { settings in
-            settings.greetingDelay = .milliseconds(4_500)
+            settings.greetingDelay = MySQLClientTestSupport.wakingGreetingDelay
             settings.auroraVersion = "3.10.2"
         }
         defer { server.stop() }
         let recorder = MySQLProgressRecorder()
         var profile = server.profile()
         profile.kind = .auroraMySQL
-        profile.connectTimeoutSeconds = 3
+        profile.connectTimeoutSeconds = MySQLClientTestSupport.wakingConnectTimeoutSeconds
         let session = try await MySQLConnector(appVersion: "9.9.9").connect(profile, secrets: server.secrets, progress: recorder.progress)
         #expect((recorder.longestWait ?? .zero) >= .seconds(3))
         #expect(recorder.all.last == .ready)
@@ -189,7 +189,8 @@ struct AuroraClientTests {
 
     @Test("A MySQL connection to an Amazon RDS host name waits only the connect timeout for a greeting, and says nothing of waking: catches a busy Amazon RDS for MySQL instance waited on for 90 seconds as a serverless one")
     func noWakeUpForAmazonRDS() async throws {
-        let server = try await ScriptedMySQLServer.start { $0.greetingDelay = .milliseconds(4_500) }
+        // Held well past the connect timeout, so a busy Mac's late check of the timeout still comes before the greeting.
+        let server = try await ScriptedMySQLServer.start { $0.greetingDelay = .seconds(20) }
         defer { server.stop() }
         let host = "shop.c0ffee123abc.eu-west-1.rds.amazonaws.com"
         try await AWSTestHooks.withOverrides(hosts: [host: ("127.0.0.1", Int(server.port))]) {

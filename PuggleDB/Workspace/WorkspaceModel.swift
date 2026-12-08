@@ -289,9 +289,9 @@ final class WorkspaceModel {
                 openShell(in: connection, database: database, script: script)?.markSaved(as: query.id)
             case .sql(let sql):
                 openSQL(in: connection, database: database, script: sql)?.markSaved(as: query.id)
-            case .postgreSQL, .redis, .redisSearch, .sqlServer, .mySQL, .sqlite, .snowflake, .redshift:
-                // PostgreSQL, Redis, SQL Server, MySQL, SQLite, Snowflake and Amazon Redshift queries open in windows of their
-                // own kind (`AppModel.load` sends them there).
+            case .postgreSQL, .redis, .redisSearch, .sqlServer, .mySQL, .sqlite, .snowflake, .redshift, .dynamoDBPartiQL, .dynamoDBRequest:
+                // PostgreSQL, Redis, SQL Server, MySQL, SQLite, Snowflake, Amazon Redshift and Amazon DynamoDB queries open in
+                // windows of their own kind (`AppModel.load` sends them there).
                 break
             }
         }

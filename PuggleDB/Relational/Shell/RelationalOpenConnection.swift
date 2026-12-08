@@ -343,7 +343,7 @@ extension SavedConnection {
         // can read across.
         case .redshift(let profile):
             RelationalConnectionSettings(database: profile.effectiveDatabase)
-        case .mongoDB, .postgreSQL, .redis, .sqlite:
+        case .mongoDB, .postgreSQL, .redis, .sqlite, .dynamoDB:
             RelationalConnectionSettings()
         }
     }

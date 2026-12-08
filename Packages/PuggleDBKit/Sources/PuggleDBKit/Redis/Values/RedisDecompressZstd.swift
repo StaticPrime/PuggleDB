@@ -4,7 +4,7 @@ import Foundation
 /// compressed blocks, raw, RLE, Huffman-coded and treeless literals in one or four streams, FSE-coded sequences in
 /// every table mode (predefined, RLE, described, repeated), repeat offsets, window sizes, and the optional content
 /// checksum. Frames that need a dictionary are refused.
-enum RedisDecompressZstd {
+package enum RedisDecompressZstd {
     static let magic: UInt32 = 0xFD2F_B528
     /// The most a block may hold or decompress to.
     private static let blockMaximum = 128 << 10
@@ -37,7 +37,7 @@ enum RedisDecompressZstd {
         var shiftedRepeatOffsets = 0
     }
 
-    static func decompress(_ input: [UInt8], limit: Int) throws(RedisDecompressProblem) -> Data {
+    package static func decompress(_ input: [UInt8], limit: Int) throws(RedisDecompressProblem) -> Data {
         var statistics = Statistics()
         return try decompress(input, limit: limit, statistics: &statistics)
     }

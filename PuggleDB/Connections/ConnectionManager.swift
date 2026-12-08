@@ -118,6 +118,8 @@ final class ConnectionManagerState {
         case snowflakeEditor(SnowflakeConnectionEditorState)
         /// An Amazon Redshift connection's editor.
         case redshiftEditor(RedshiftConnectionEditorState)
+        /// An Amazon DynamoDB connection's editor.
+        case dynamoDBEditor(DynamoDBConnectionEditorState)
     }
 
     let app: AppModel
@@ -191,6 +193,7 @@ final class ConnectionManagerState {
         case .sqliteEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .snowflakeEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .redshiftEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
+        case .dynamoDBEditor(let editor): (editor.hasChanges, editor.draft.profile.name)
         case .list, .chooseKind, .pasteOrManual: nil
         }
     }
@@ -214,6 +217,8 @@ final class ConnectionManagerState {
             .snowflakeEditor(SnowflakeConnectionEditorState(app: app, draft: SnowflakeConnectionDraft(saved: saved), isNew: false))
         case .redshift:
             .redshiftEditor(RedshiftConnectionEditorState(app: app, draft: RedshiftConnectionDraft(saved: saved), isNew: false))
+        case .dynamoDB:
+            .dynamoDBEditor(DynamoDBConnectionEditorState(app: app, draft: DynamoDBConnectionDraft(saved: saved), isNew: false))
         }
     }
 
@@ -232,6 +237,8 @@ final class ConnectionManagerState {
             return snowflakeEditorPage(for: text)
         case .redshift?:
             return redshiftEditorPage(for: text)
+        case .dynamoDB?:
+            return dynamoDBEditorPage(for: text)
         case .sqlServer?, .azureSQL?:
             do {
                 let draft = try SQLServerConnectionDraft(parsing: text, library: library)
@@ -275,6 +282,18 @@ final class ConnectionManagerState {
             let editor = RedshiftConnectionEditorState(app: app, draft: RedshiftConnectionDraft(), isNew: true)
             editor.problem = "That connection string couldn’t be read. " + OpenConnection.message(error)
             return .redshiftEditor(editor)
+        }
+    }
+
+    /// An Amazon DynamoDB connection string in DynamoDB's editor, filled in; one that can't be read leaves the editor
+    /// blank, saying why.
+    private func dynamoDBEditorPage(for text: String) -> Page {
+        do {
+            return .dynamoDBEditor(DynamoDBConnectionEditorState(app: app, draft: try DynamoDBConnectionDraft(parsing: text, library: library), isNew: true))
+        } catch {
+            let editor = DynamoDBConnectionEditorState(app: app, draft: DynamoDBConnectionDraft(), isNew: true)
+            editor.problem = "That connection string couldn’t be read. " + OpenConnection.message(error)
+            return .dynamoDBEditor(editor)
         }
     }
 
@@ -505,6 +524,8 @@ final class ConnectionManagerState {
             case .snowflake(let profile): SnowflakeConnectionString.format(profile)
             // An Amazon Redshift connection's `redshift://` link, without secrets.
             case .redshift(let profile): RedshiftConnectionString.format(profile)
+            // An Amazon DynamoDB connection's `dynamodb://` or `dax://` link, without secrets.
+            case .dynamoDB(let profile): DynamoDBConnectionString.format(profile)
             }
         }
         guard !strings.isEmpty else { return }
@@ -516,7 +537,8 @@ final class ConnectionManagerState {
     /// `mongodb+srv://`), Redis's (`redis://`, `rediss://`), Snowflake's (`snowflake://`, `jdbc:snowflake://`, an account's
     /// `https://….snowflakecomputing.com` address), Amazon Redshift's (`redshift://`, `jdbc:redshift://`,
     /// `jdbc:redshift:iam://`, ODBC settings for Redshift's driver or an endpoint, a `postgresql://` URI to an endpoint, an
-    /// endpoint's host), MySQL's (`mysql://`, `jdbc:mysql://`, or `Server=…;Port=…`
+    /// endpoint's host), Amazon DynamoDB's (`dynamodb://`, `dax://` and `daxs://` links, a DynamoDB or DAX endpoint's
+    /// address, a table's ARN, `export AWS_ACCESS_KEY_ID=…` lines), MySQL's (`mysql://`, `jdbc:mysql://`, or `Server=…;Port=…`
     /// settings with MySQL's keywords), MariaDB's (`mariadb://`, `jdbc:mariadb://`), Amazon Aurora MySQL's (an Amazon RDS
     /// endpoint's host name, or a MySQL string to one), SQLite's (a database file's path, a `file:` URI, `sqlite:` and
     /// `jdbc:sqlite:` strings, `Data Source=` naming a file), SQL Server's (`Server=…;…` settings, `jdbc:sqlserver://`, `sqlserver://`, `mssql://`) or PostgreSQL's (a URI
@@ -529,6 +551,7 @@ final class ConnectionManagerState {
         if RedisConnectionString.looksLikeConnectionString(text) { return .redis }
         if !text.isEmpty, SnowflakeConnectionString.looksLikeConnectionString(text) { return .snowflake }
         if !text.isEmpty, RedshiftConnectionString.looksLikeConnectionString(text) { return .redshift }
+        if !text.isEmpty, DynamoDBConnectionString.looksLikeConnectionString(text) { return .dynamoDB }
         if let kind = MySQLConnectionDraft.kind(ofConnectionString: text) {
             // A kind still to come never gets a connection from a paste or the clipboard.
             return kind.isSupported ? kind : nil
@@ -582,6 +605,7 @@ final class ConnectionManagerState {
         case .sqlite: "a database file’s path, a file: URI, or a sqlite:, jdbc:sqlite: or Data Source= string"
         case .snowflake: "a snowflake:// or jdbc:snowflake:// link, or the account’s https://….snowflakecomputing.com address"
         case .redshift: "a redshift://, jdbc:redshift:// or postgresql:// link, ODBC settings, or the endpoint from the Amazon Redshift console"
+        case .dynamoDB: "a dynamodb:// or dax:// link, an endpoint’s address, a table’s ARN, or export AWS_ACCESS_KEY_ID=… lines"
         default: "standard or SRV"
         }
     }
@@ -717,6 +741,21 @@ final class ConnectionManagerState {
             } catch {
                 pasteProblem = problem(error)
             }
+        case .dynamoDB:
+            guard usesPastedString else {
+                page = .dynamoDBEditor(DynamoDBConnectionEditorState(app: app, draft: DynamoDBConnectionDraft(), isNew: true))
+                return
+            }
+            // DynamoDB's tile also takes the plain addresses no kind claims, such as DynamoDB local's http://localhost:8000.
+            if let pastedKind, pastedKind != .dynamoDB {
+                pasteProblem = Self.otherKindProblem(pastedKind)
+                return
+            }
+            do {
+                page = .dynamoDBEditor(DynamoDBConnectionEditorState(app: app, draft: try DynamoDBConnectionDraft(parsing: text, library: library), isNew: true))
+            } catch {
+                pasteProblem = problem(error)
+            }
         case .redis:
             guard usesPastedString else {
                 page = .redisEditor(RedisConnectionEditorState(app: app, draft: RedisConnectionDraft(), isNew: true))
@@ -779,6 +818,8 @@ private struct ConnectionManagerView: View {
                 SnowflakeConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             case .redshiftEditor(let editor):
                 RedshiftConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
+            case .dynamoDBEditor(let editor):
+                DynamoDBConnectionEditorView(editor: editor) { saved, connect in state.finishEditing(saved, connect: connect) }
             }
         }
         .frame(maxWidth: state.widthLimit, maxHeight: state.heightLimit, alignment: .top)
@@ -1208,6 +1249,7 @@ private struct ConnectionRow: View {
         case .sqlite(let profile): profile.serverDescription
         case .snowflake(let profile): profile.serverDescription
         case .redshift(let profile): profile.listedServer
+        case .dynamoDB(let profile): profile.serverDescription
         }
     }
 
@@ -1247,6 +1289,9 @@ private struct ConnectionRow: View {
         case .redshift(let profile):
             if profile.sslMode.requiresTLS { parts.append("[TLS]") }
             parts.append((profile.user.isEmpty ? profile.authentication.displayName : profile.user) + " @ " + profile.effectiveDatabase)
+        case .dynamoDB(let profile):
+            if profile.effectiveEndpointURL?.scheme != "http" { parts.append("[TLS]") }
+            parts.append(profile.aws.keys.displayName)
         }
         return parts.joined(separator: " ")
     }
@@ -1299,7 +1344,7 @@ extension ConnectionManagerState {
     func choose(_ kind: DatabaseKind) {
         guard kind.isSupported else { return }
         switch kind {
-        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mySQL, .mariaDB, .snowflake, .redshift: choosePasteOrManual(kind)
+        case .mongoDB, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mySQL, .mariaDB, .snowflake, .redshift, .dynamoDB: choosePasteOrManual(kind)
         case .sqlite: page = .sqliteEditor(SQLiteConnectionEditorState(newIn: app))
         }
     }
@@ -1441,6 +1486,7 @@ private struct PasteOrManualPage: View {
         case .sqlite: "~/Data/shop.sqlite"
         case .snowflake: "snowflake://jane@myorg-myaccount/SALES/PUBLIC?warehouse=COMPUTE_WH"
         case .redshift: "jdbc:redshift://examplecluster.abc123xyz789.us-west-2.redshift.amazonaws.com:5439/dev"
+        case .dynamoDB: "dynamodb://us-east-1?profile=default"
         default: "mongodb+srv://user@cluster0.example.net/"
         }
     }

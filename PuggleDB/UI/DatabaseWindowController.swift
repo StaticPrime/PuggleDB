@@ -96,6 +96,7 @@ class DatabaseWindowController: NSWindowController, NSWindowDelegate {
         case .sqlite: "PuggleDBSQLiteWindow"
         case .snowflake: "PuggleDBSnowflakeWindow"
         case .redshift: "PuggleDBRedshiftWindow"
+        case .dynamoDB: "PuggleDBDynamoDBWindow"
         case .mongoDB: "PuggleDBMainWindow"
         }
     }

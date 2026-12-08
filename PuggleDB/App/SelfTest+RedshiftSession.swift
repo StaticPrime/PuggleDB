@@ -97,10 +97,11 @@ extension SelfTest {
         // Another database: the console connects to it anew, and its session starts over there. (Its completions are
         // read again, on a connection to the session's own database, as Redshift's catalog is read.)
         SampleRedshift.recorder.clear()
-        let before = console.serverConnection.map(ObjectIdentifier.init)
+        // The old connection is held while the console moves, so the new one can't take its address and pass for it.
+        let before = console.serverConnection
         model.useDatabase("analytics")
         let moved = await waitFor(10) {
-            console.connectionState == .ready && console.serverConnection.map(ObjectIdentifier.init) != before && !console.isBusy
+            console.connectionState == .ready && console.serverConnection != nil && console.serverConnection !== before && !console.isBusy
                 && !console.isLoadingCompletions
         }
         await model.refresh()
@@ -135,7 +136,7 @@ extension SelfTest {
         check("redshift session: Use Schema on another database’s schema connects the console there first, then sets its search path",
               console.database == "dev" && model.schema == "sales" && SampleRedshift.recorder.openedDatabases.contains("dev")
                   && SampleRedshift.recorder.sent.contains(SampleRedshiftRecorder.Sent(database: "dev", sql: "SET search_path TO sales")) && model.problem == nil,
-              "\(console.database) \(model.schema) \(SampleRedshift.recorder.sent.map { "\($0.database): \($0.sql)" }) \(model.problem ?? "")")
+              "\(console.database) \(model.schema) \(console.connectionState) \(SampleRedshift.recorder.sent.map { "\($0.database): \($0.sql)" }) \(model.problem ?? "")")
 
         // A table tab stays in its database.
         let table = workspace.openTable(RelationalObjectRef(database: "dev", schema: "public", name: "customers"), in: open)
@@ -216,10 +217,11 @@ extension SelfTest {
         check("redshift live session: a console reads a table by its three-part name", across?.rows.compactMap(\.first) == names, "\(across?.rows ?? [])")
 
         // Another database: the console connects to it anew and its session starts over there; the window's own stays.
-        let before = console.serverConnection.map(ObjectIdentifier.init)
+        let before = console.serverConnection
         model.useDatabase(other)
         let moved = await waitFor(60) {
-            console.connectionState == .ready && console.serverConnection.map(ObjectIdentifier.init) != before && !console.isBusy && !console.isLoadingCompletions
+            console.connectionState == .ready && console.serverConnection != nil && console.serverConnection !== before && !console.isBusy
+                && !console.isLoadingCompletions
         }
         await model.refresh()
         let there = await value("SELECT current_database()")

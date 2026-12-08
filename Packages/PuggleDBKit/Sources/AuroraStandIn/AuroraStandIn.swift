@@ -78,12 +78,18 @@ public final class AuroraStandIn: Sendable {
     private let eventSink: AsyncStream<AuroraStandInEvent>.Continuation
     private let core: StandInCore
 
-    public init(configuration: AuroraStandInConfiguration) {
+    public convenience init(configuration: AuroraStandInConfiguration) {
+        self.init(configuration: configuration, now: { Date() })
+    }
+
+    /// A stand-in whose failovers, reboots, pauses and wake-ups go by `now` rather than the Mac's clock: a test that moves
+    /// the time itself puts each step inside the window it means, however slowly a busy Mac runs the steps.
+    init(configuration: AuroraStandInConfiguration, now: @escaping @Sendable () -> Date) {
         self.configuration = configuration
         let (events, sink) = AsyncStream<AuroraStandInEvent>.makeStream()
         self.events = events
         eventSink = sink
-        core = StandInCore(configuration: configuration, sink: { sink.yield($0) })
+        core = StandInCore(configuration: configuration, now: now, sink: { sink.yield($0) })
     }
 
     /// Starts listening on free local ports, and returns where each endpoint and the fake AWS endpoint are. Throws a
@@ -121,7 +127,7 @@ public final class AuroraStandIn: Sendable {
     /// Whether the cluster’s serverless instances are paused (or still waking) now.
     public func isPaused(_ cluster: String) -> Bool {
         guard let index = core.clusterIndex(cluster) else { return false }
-        return core.clusterState(index).isPaused(at: Date())
+        return core.clusterState(index).isPaused(at: core.now())
     }
 
     /// Every event so far, in order, whether or not `events` is read.

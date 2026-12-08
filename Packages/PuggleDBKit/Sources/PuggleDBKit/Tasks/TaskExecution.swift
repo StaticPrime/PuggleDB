@@ -13,6 +13,9 @@ struct TaskExecution {
     let started: Date
     let stop: TransferStopSignal
     let progress: @Sendable (TransferProgress) -> Void
+    /// Sessions for Amazon DynamoDB tasks' connections. Last, with a default, so executions made without it still
+    /// build.
+    var dynamoDBSessions: TaskRunner.DynamoDBSessions = { throw TaskRunner.MissingConnection($0) }
 
     func perform(_ job: TaskDefinition.Job) async throws -> TaskJobResult {
         switch job {
@@ -41,6 +44,11 @@ struct TaskExecution {
         case .sqlServerMaintenance(let task): try await sqlServerMaintenance(task)
         case .sqliteMaintenance(let task): try await sqliteMaintenance(task)
         case .sqliteBackup(let task): try await sqliteBackup(task)
+        case .dynamoDBExport(let task): try await dynamoDBExport(task)
+        case .dynamoDBImport(let task): try await dynamoDBImport(task)
+        case .dynamoDBCopy(let task): try await dynamoDBCopy(task)
+        case .dynamoDBBackup(let task): try await dynamoDBBackup(task)
+        case .dynamoDBPartiQL(let task): try await dynamoDBPartiQL(task)
         }
     }
 

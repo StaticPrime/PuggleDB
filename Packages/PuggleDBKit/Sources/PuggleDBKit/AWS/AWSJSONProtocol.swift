@@ -2,10 +2,13 @@ import Foundation
 
 /// AWS’s JSON 1.1 protocol (awsJson1_1), which AWS Secrets Manager and Redshift Serverless speak: a `POST /` naming the
 /// operation in `X-Amz-Target` (`RedshiftServerless.GetWorkgroup`), with a JSON object in and a JSON object out. Times
-/// come as seconds since 1970, or as ISO 8601 text where the API says so.
+/// come as seconds since 1970, or as ISO 8601 text where the API says so. JSON 1.0 (awsJson1_0, Amazon DynamoDB's and
+/// Amazon CloudWatch's) is the same but for its content type.
 enum AWSJSONProtocol {
-    /// The content type of every request.
+    /// The content type of every JSON 1.1 request.
     static let contentType = "application/x-amz-json-1.1"
+    /// The content type of every JSON 1.0 request.
+    static let contentType10 = "application/x-amz-json-1.0"
 
     /// The JSON body for `input`: members that are nil are left out, keys are sorted, slashes stay as they are.
     static func body(_ input: some Encodable) throws -> Data {
@@ -124,10 +127,10 @@ extension AWSHTTPClient {
     /// Sends one JSON 1.1 operation to `service` (its signing name, which also starts its IAM actions:
     /// "redshift-serverless"), signed, with `X-Amz-Target: <target>.<operation>` (`RedshiftServerless.GetWorkgroup`),
     /// and returns the reply’s JSON object. `changes` marks an operation that changes something, tried again only when
-    /// AWS throttled it. Throws `AWSServiceError`, with the code `PuggleDB.UnreadableReply` for a reply that isn’t a JSON
-    /// object.
+    /// AWS throttled it; `contentType` is JSON 1.1's unless a JSON 1.0 service's is given. Throws `AWSServiceError`, with
+    /// the code `PuggleDB.UnreadableReply` for a reply that isn’t a JSON object.
     func json(service: String, target: String, operation: String, _ input: some Encodable, region: String, credentials: AWSCredentials,
-              changes: Bool = false) async throws -> AWSJSONValue {
+              changes: Bool = false, contentType: String = AWSJSONProtocol.contentType) async throws -> AWSJSONValue {
         let action = service + ":" + operation
         let body: Data
         do {
@@ -137,7 +140,7 @@ extension AWSHTTPClient {
                                   status: 0, action: action, region: AWSRegion.named(region).code)
         }
         let reply = try await send(service: service, region: region, credentials: credentials,
-                                   headers: [("content-type", AWSJSONProtocol.contentType), ("x-amz-target", target + "." + operation)], body: body,
+                                   headers: [("content-type", contentType), ("x-amz-target", target + "." + operation)], body: body,
                                    action: action, retriesServerErrors: !changes)
         guard let value = AWSJSONValue.parse(reply.body), case .object = value else {
             throw AWSServiceError.unreadableReply(action: action, status: reply.status, region: AWSRegion.named(region).code)

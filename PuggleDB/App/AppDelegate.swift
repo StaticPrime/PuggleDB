@@ -69,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SelfTest.runMariaDBIfRequested(self)
         SelfTest.runSnowflakeLiveIfRequested(self)
         SelfTest.runRedshiftLiveIfRequested(self)
+        SelfTest.runDynamoDBLiveIfRequested(self)
         if DebugLaunchOptions.isAutomated { return }
         #endif
         if app.settings.showsConnectionManagerAtLaunch {
@@ -146,14 +147,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The link schemes PuggleDB opens (its Info.plist's URL types).
     static let connectionSchemes: Set<String> = ["mongodb", "mongodb+srv", "postgresql", "postgres", "redis", "rediss", "sqlserver", "mssql", "mysql", "mariadb",
-                                                   "snowflake", "redshift"]
+                                                   "snowflake", "redshift", "dynamodb"]
 
     /// `mongodb://`, `mongodb+srv://`, `postgresql://`, `postgres://`, `redis://`, `rediss://`, `sqlserver://`,
-    /// `mssql://`, `mysql://`, `mariadb://`, `snowflake://` and `redshift://` links from other apps open a new connection
-    /// with those settings, in the editor for its kind (a `mysql://` link to an Amazon RDS host opens Amazon Aurora MySQL's,
-    /// a `mariadb://` link MariaDB's, a `postgresql://` link to an Amazon Redshift endpoint Redshift's), once PuggleDB has
-    /// opened (in the new version, without its password, should PuggleDB restart to finish updating first). Nothing
-    /// connects, and no password is saved, until the person says so in the editor.
+    /// `mssql://`, `mysql://`, `mariadb://`, `snowflake://`, `redshift://` and `dynamodb://` links from other apps open
+    /// a new connection with those settings, in the editor for its kind (a `mysql://` link to an Amazon RDS host opens
+    /// Amazon Aurora MySQL's, a `mariadb://` link MariaDB's, a `postgresql://` link to an Amazon Redshift endpoint
+    /// Redshift's), once PuggleDB has opened (in the new version, without its password, should PuggleDB restart to
+    /// finish updating first). Nothing connects, and no password is saved, until the person says so in the editor.
     ///
     /// SQLite database files from Finder (Open With, or dragged onto the Dock icon) open in a SQLite window, through
     /// their saved connection or a new one named after the file (`SQLiteFileOpening`).
@@ -232,6 +233,8 @@ enum LaunchHandoff: Codable {
         case .sqlite?: (try? SQLiteConnectionString.parse(text)).map { SQLiteConnectionString.format($0) }
         case .snowflake?: (try? SnowflakeConnectionString.parse(text)).map { SnowflakeConnectionString.format($0.profile) }
         case .redshift?: (try? RedshiftConnectionString.parse(text)).map { RedshiftConnectionString.format($0.profile) }
+        // A link's settings; pasted keys' secret and session token are left behind.
+        case .dynamoDB?: (try? DynamoDBConnectionString.parse(text)).map { DynamoDBConnectionString.format($0.profile) }
         default: nil
         }
     }

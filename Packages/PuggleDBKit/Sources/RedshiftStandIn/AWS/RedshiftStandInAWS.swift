@@ -398,3 +398,53 @@ final class RedshiftStandInAWSRouter: Sendable {
         ])
     }
 }
+
+// MARK: Embedding
+
+extension RedshiftStandInAWS {
+    /// A role session the endpoint knows: its keys, when they stop working, and who signs with them.
+    package struct Session: Sendable, Hashable {
+        package var credentials: AWSCredentials
+        package var expiration: Date
+        /// "arn:aws:sts::123456789012:assumed-role/puggledb-saml/alice".
+        package var arn: String
+        /// "AROA…:alice".
+        package var userID: String
+
+        fileprivate init(_ session: RedshiftStandInAWSSessions.Session) {
+            credentials = session.credentials
+            expiration = session.expiration
+            arn = session.caller.arn
+            userID = session.caller.userID
+        }
+    }
+
+    /// Answers `request` in process, as the endpoint's own listener would: for a stand-in that serves the endpoint
+    /// behind its own front.
+    package func respond(to request: StandInHTTPServer.Request) async -> StandInHTTPServer.Response {
+        await router.answer(request)
+    }
+
+    /// The temporary key with the access key ID `accessKeyID` that the endpoint's role sessions hold, for another front's
+    /// request check; nil when there's none.
+    package func temporaryKey(_ accessKeyID: String) -> StandInAWSTemporaryKey? {
+        router.sessions.temporaryKey(accessKeyID)
+    }
+
+    /// The role session whose access key ID is `accessKeyID`, expired or not; nil when there's none.
+    package func session(_ accessKeyID: String) -> Session? {
+        router.sessions.session(accessKeyID).map(Session.init)
+    }
+
+    /// New keys for a session of `roleARN` named `sessionName`, lasting `duration` seconds from `date`, which the
+    /// endpoint's own services take too, and `expireEverything` ends.
+    package func issueSession(roleARN: String, sessionName: String, duration: TimeInterval, at date: Date = Date()) -> Session {
+        Session(router.sessions.issue(roleARN: roleARN, sessionName: sessionName, duration: duration, at: date))
+    }
+
+    /// The test person an IAM Identity Center access token was issued to (by CreateToken or
+    /// `identityProviders.identityCenterAccessToken`), and when it stops working; nil when the endpoint didn't issue it.
+    package func identityCenterToken(_ token: String) -> (userName: String, expiration: Date)? {
+        identityProviders.withState { $0.identityCenterTokens[token] }.map { ($0.person.userName, $0.expiresAt) }
+    }
+}

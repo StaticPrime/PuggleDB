@@ -735,6 +735,8 @@ struct MySQLServerChartCard: View {
     var maximum: Double?
     var format: (Double) -> String = MySQLServerText.number
     var waiting = "Waiting for a second reading…"
+    /// How the times under the chart read: hours, minutes and seconds for live readings; a chart over days names them.
+    var timeFormat: Date.FormatStyle = .dateTime.hour(.defaultDigits(amPM: .omitted)).minute().second()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -775,7 +777,7 @@ struct MySQLServerChartCard: View {
                 .chartXAxis {
                     AxisMarks(values: .automatic(desiredCount: 4)) { _ in
                         AxisGridLine()
-                        AxisValueLabel(format: .dateTime.hour(.defaultDigits(amPM: .omitted)).minute().second())
+                        AxisValueLabel(format: timeFormat)
                     }
                 }
                 .frame(height: 140)

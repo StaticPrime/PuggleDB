@@ -3,8 +3,9 @@ import AppKit
 import PuggleDBKit
 import SwiftUI
 
-/// The main self-test's checks of the MongoDB, PostgreSQL, Redis, SQL Server, Snowflake and Amazon Redshift connection
-/// editors against what MySQL's does (`checkConnectionEditors`, in every run; Redshift's when it's checked), with no
+/// The main self-test's checks of the MongoDB, PostgreSQL, Redis, SQL Server, Snowflake, Amazon Redshift and Amazon
+/// DynamoDB connection editors against what MySQL's does (`checkConnectionEditors`, in every run; Redshift's and
+/// DynamoDB's when they're checked), with no
 /// server: a connection saved without a name, the fields' names for VoiceOver, the sheet's height, a failed Test
 /// Connection, and a certificate authority's file that isn't PEM. The editors are drawn in windows that never show. Check
 /// names start with "editors: ".
@@ -29,6 +30,7 @@ extension SelfTest {
             await checkRedshiftEditors(app: app)
             await checkRedshiftChooserSheet()
         }
+        if checks(.dynamoDB) { await checkDynamoDBEditors(app: app) }
     }
 
     // MARK: A connection without a name
@@ -78,6 +80,15 @@ extension SelfTest {
                 return (editor.canSave, AnyView(RedshiftConnectionEditorView(editor: editor) { _, _ in }), { await editor.save() })
             }))
         }
+        if checks(.dynamoDB) {
+            // A region names the connection.
+            kinds.append(("Amazon DynamoDB", "DynamoDB us-west-2", {
+                let editor = dynamoDBEditor(app: app)
+                editor.draft.profile.region = "us-west-2"
+                editor.draft.accessKeyID = "AKIAPUGGLEDBEDITOR01"
+                return (editor.canSave, AnyView(DynamoDBConnectionEditorView(editor: editor) { _, _ in }), { await editor.save() })
+            }))
+        }
         for kind in kinds {
             let first = kind.make(), second = kind.make()
             let screen = SelfTestOffScreen(first.view)
@@ -113,6 +124,7 @@ extension SelfTest {
         var kinds = [("MongoDB", mongoScenes(app: app)), ("PostgreSQL", postgresScenes(app: app)), ("Redis", redisScenes(app: app)),
                      ("SQL Server", sqlServerScenes(app: app)), ("Snowflake", snowflakeScenes(app: app))]
         if checks(.redshift) { kinds.append(("Amazon Redshift", redshiftScenes(app: app))) }
+        if checks(.dynamoDB) { kinds.append(("Amazon DynamoDB", dynamoDBScenes(app: app))) }
         let swatches = Set(ConnectionColor.allCases.map(\.displayName))
         // What shows the check reaches SwiftUI's own controls, not only AppKit's fields. Snowflake's editor has no link
         // buttons (it has no list to add a server or keyword to).
@@ -335,6 +347,40 @@ extension SelfTest {
         ]
     }
 
+    /// Each place Amazon DynamoDB's requests go and each source of AWS keys; the first through SSH and a proxy with a
+    /// certificate authority, an IAM role and other settings.
+    private static func dynamoDBScenes(app: AppModel) -> [EditorScene] {
+        func scene(_ name: String, _ setUp: (DynamoDBConnectionEditorState) -> Void) -> EditorScene {
+            let editor = dynamoDBEditor(app: app)
+            setUp(editor)
+            return EditorScene(name: name, view: AnyView(DynamoDBConnectionEditorView(editor: editor) { _, _ in }),
+                               tabs: DynamoDBConnectionEditorState.Tab.allCases.map { tab in (tab.rawValue, { editor.tab = tab }) })
+        }
+        return [
+            scene("a Region, an access key, a role") { editor in
+                editor.draft.profile.region = "us-west-2"
+                editor.draft.profile.tls.caCertificate = CACertificate(fileName: "ca.pem", pem: "")
+                editor.draft.profile.transport = .ssh
+                editor.draft.profile.ssh = SSHSettings()
+                editor.draft.profile.proxy = ProxySettings()
+                editor.draft.parameters = [ParameterRow(key: "retry_mode", value: "adaptive"), ParameterRow(key: "user_agent", value: "pug")]
+                editor.draft.takesRole = true
+            },
+            scene("DynamoDB local, the placeholder key") { editor in editor.deployment.wrappedValue = .local },
+            scene("a custom endpoint, the environment's keys") { editor in
+                editor.draft.profile.deployment = .customEndpoint
+                editor.draft.keys = .environment
+            },
+            scene("a DAX cluster, an AWS profile") { editor in
+                editor.draft.profile.deployment = .dax
+                editor.draft.keys = .profile
+            },
+            scene("IAM Identity Center") { $0.draft.keys = .identityCenter },
+            scene("SAML") { $0.draft.keys = .saml },
+            scene("OpenID Connect") { $0.draft.keys = .webIdentity },
+        ]
+    }
+
     // MARK: The sheet's height
 
     /// No editor's sheet is taller than MySQL's at its tallest: a long tab scrolls instead, so Save and Test Connection
@@ -393,6 +439,18 @@ extension SelfTest {
             redshift.draft.parameters = rows
             heights.append(("Amazon Redshift", await tallest(AnyView(RedshiftConnectionEditorView(editor: redshift) { _, _ in }),
                                                              tabs: RedshiftConnectionEditorState.Tab.allCases.map { tab in { redshift.tab = tab } })))
+        }
+        if checks(.dynamoDB) {
+            // OpenID Connect's fields, the longest source, with a role, through SSH and a proxy, with many other settings.
+            let dynamoDB = dynamoDBEditor(app: app)
+            dynamoDB.draft.keys = .webIdentity
+            dynamoDB.draft.takesRole = true
+            dynamoDB.draft.profile.transport = .ssh
+            dynamoDB.draft.profile.ssh = SSHSettings()
+            dynamoDB.draft.profile.proxy = ProxySettings()
+            dynamoDB.draft.parameters = rows
+            heights.append(("Amazon DynamoDB", await tallest(AnyView(DynamoDBConnectionEditorView(editor: dynamoDB) { _, _ in }),
+                                                             tabs: DynamoDBConnectionEditorState.Tab.allCases.map { tab in { dynamoDB.tab = tab } })))
         }
         for (kind, height) in heights {
             // Within two points: a sheet's height can come out a point apart from one run to the next.
@@ -481,6 +539,18 @@ extension SelfTest {
                   refusedTexts.filter { $0 == refusedThere }.count == 1 && refusedTexts.filter { $0.hasPrefix("Nothing takes connections there.") }.count == 1
                       && timedOutTexts.filter { $0 == timedOut }.count == 1 && timedOutTexts.filter { $0.hasPrefix("Nothing answered there.") }.count == 1,
                   refusedTexts.joined(separator: " | ") + " || " + timedOutTexts.joined(separator: " | "))
+        }
+        // Amazon DynamoDB's: DynamoDB local out of reach, in its connector's words, with what to check, said once.
+        if checks(.dynamoDB) {
+            let dynamoDB = dynamoDBEditor(app: app)
+            dynamoDB.deployment.wrappedValue = .local
+            let unreachable = "PuggleDB couldn’t reach Amazon DynamoDB at localhost:8000: Could not connect to the server."
+            (dynamoDB.testSteps, dynamoDB.testFailure) = (failed(unreachable), unreachable)
+            let texts = await said(AnyView(DynamoDBTestConnectionView(editor: dynamoDB)))
+            check("editors: an Amazon DynamoDB Test Connection that failed to reach DynamoDB local says so once, under its steps, and what to check",
+                  texts.filter { $0 == unreachable }.count == 1 && texts.filter { $0.hasPrefix("Check that DynamoDB local is running") }.count == 1,
+                  texts.joined(separator: " | "))
+            dynamoDB.close()
         }
     }
 

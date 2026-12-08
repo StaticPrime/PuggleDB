@@ -131,11 +131,19 @@ final class RedshiftSessionModel {
     @ObservationIgnored private weak var workspace: RelationalWorkspaceModel?
     /// What each console's session has as its schema, by console: the connection it's known on (a new one, after another
     /// database or Reconnect, starts from Redshift's search path again), and the schema.
-    @ObservationIgnored private var known: [ObjectIdentifier: (connection: ObjectIdentifier, schema: String)] = [:]
+    @ObservationIgnored private var known: [ObjectIdentifier: KnownSchema] = [:]
     /// Each console's output when its schema was last worked out, so it's read again only after a run.
     @ObservationIgnored private var readAt: [ObjectIdentifier: Int] = [:]
     /// The read of a console's schema under way.
     @ObservationIgnored private var reading: Task<Void, Never>?
+
+    /// A console's schema and the connection it's known on. The connection is held weakly rather than by its
+    /// `ObjectIdentifier`: a connection that closed and went away can leave its address to the next one, which would then
+    /// pass for it.
+    private struct KnownSchema {
+        weak var connection: (any RelationalConnection)?
+        var schema: String
+    }
 
     init(workspace: RelationalWorkspaceModel) {
         self.workspace = workspace
@@ -180,9 +188,8 @@ final class RedshiftSessionModel {
             schema = ""
             return
         }
-        let id = ObjectIdentifier(connection)
-        if known[key]?.connection != id {
-            known[key] = (id, startingSchema(of: console))
+        if known[key]?.connection !== connection {
+            known[key] = KnownSchema(connection: connection, schema: startingSchema(of: console))
             readAt[key] = console.outputRevision
         }
         if !console.isBusy, readAt[key] != console.outputRevision {
@@ -191,7 +198,7 @@ final class RedshiftSessionModel {
                 // On its own, so the toolbar looking again (the console is busy while it reads) doesn't stop it.
                 reading = Task { [weak self] in
                     guard let read = await Self.readSchema(of: console, on: connection) else { return }
-                    self?.known[key] = (id, read)
+                    self?.known[key] = KnownSchema(connection: connection, schema: read)
                     if self?.console === console { self?.schema = read }
                 }
             }
@@ -331,7 +338,8 @@ final class RedshiftSessionModel {
         problem = nil
         defer { isChanging = false }
         if let database, !ScalarName.same(database, console.database) {
-            let before = console.serverConnection.map(ObjectIdentifier.init)
+            // Held until the console is ready on another connection, so that one can't take its address and pass for it.
+            let before = console.serverConnection
             console.switchDatabase(to: database)
             guard await Self.connected(console, to: database, after: before) else {
                 // Kept where it was (the person chose to keep an open transaction), or couldn't connect: the console says why.
@@ -350,18 +358,18 @@ final class RedshiftSessionModel {
             problem = "Redshift didn’t change the schema: the console’s messages say why."
             return
         }
-        known[ObjectIdentifier(console)] = (ObjectIdentifier(connection), name)
+        known[ObjectIdentifier(console)] = KnownSchema(connection: connection, schema: name)
         readAt[ObjectIdentifier(console)] = console.outputRevision
         schema = name
     }
 
     /// Waits (a minute at most) for a console that's moving to `database` to connect there on a connection other than
-    /// `previous`; false when it stayed where it was, or couldn't connect.
-    private static func connected(_ console: RelationalConsoleModel, to database: String, after previous: ObjectIdentifier?) async -> Bool {
+    /// `previous` (which the caller holds while it waits); false when it stayed where it was, or couldn't connect.
+    private static func connected(_ console: RelationalConsoleModel, to database: String, after previous: (any RelationalConnection)?) async -> Bool {
         for _ in 0..<1_200 {
             guard ScalarName.same(console.database, database), !console.isClosed else { return false }
             if case .failed = console.connectionState { return false }
-            if console.connectionState == .ready, let connection = console.serverConnection, ObjectIdentifier(connection) != previous, !console.isBusy {
+            if console.connectionState == .ready, let connection = console.serverConnection, connection !== previous, !console.isBusy {
                 return true
             }
             try? await Task.sleep(for: .milliseconds(50))

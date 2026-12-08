@@ -5,7 +5,8 @@ import Foundation
 // Shared by the AWS and Aurora suites (the HTTP client, the cluster directory, Secrets Manager, IAM tokens).
 
 /// The test keys, date and HTTP client the AWS and Aurora unit suites share. The keys are fake, and every request goes
-/// to `AuroraAWSStub` on 127.0.0.1 through `AWSServiceEndpoints.override`.
+/// to `AuroraAWSStub` on 127.0.0.1: inside `withStub`, the stub of the test's own; otherwise wherever
+/// `AWSServiceEndpoints.override` sends it.
 enum AuroraTestSupport {
     /// The access key the fake endpoint takes: the stand-in’s test key.
     static let credentials = AWSCredentials(accessKeyID: "AKIAPUGGLEDBTEST0001", secretAccessKey: "PuggleDBTestSecretAccessKey0000000000001")
@@ -17,11 +18,15 @@ enum AuroraTestSupport {
     /// The endpoint names’ suffix in the test account.
     static let suffix = "c0ffee123abc.us-east-1.rds.amazonaws.com"
 
-    /// An HTTP client that signs at `date` and tries again without waiting.
+    /// The stub of the test that's running (`withStub`), which `http` sends to; nil outside one.
+    @TaskLocal private static var stubEndpoint: URL?
+
+    /// An HTTP client that signs at `date` and tries again without waiting: to the test's stub inside `withStub`.
     static var http: AWSHTTPClient {
         var client = AWSHTTPClient()
         client.retryDelays = [.zero, .zero, .zero]
         client.now = { date }
+        client.endpoint = stubEndpoint
         return client
     }
 
@@ -39,13 +44,17 @@ enum AuroraTestSupport {
         return manager
     }
 
-    /// Runs `body` with a fake AWS endpoint answering with `respond`, while this test alone holds the AWS test hooks
-    /// and every AWS request goes to the stub. The stub stops afterwards, however `body` ends.
+    /// Runs `body` with a fake AWS endpoint answering with `respond`, which the clients `body` makes from `http`
+    /// (`directory`, `secretsManager`) send to. The stub stops afterwards, however `body` ends.
+    ///
+    /// The stub is the test's own, so the test doesn't hold the process-wide AWS test hooks (`AWSTestHooks`) and doesn't
+    /// wait behind the other suites that do: a wait that would count against its time limit on a busy Mac. Code that
+    /// makes AWS clients of its own (a connector) doesn't use `http`, and needs `AWSTestHooks.withOverrides` instead.
     static func withStub<T: Sendable>(credentials: AWSCredentials = credentials, _ respond: @escaping AuroraAWSStub.Respond,
                                       _ body: (AuroraAWSStub) async throws -> T) async throws -> T {
         let stub = try await AuroraAWSStub.start(credentials: credentials, respond: respond)
         do {
-            let result = try await AWSTestHooks.withOverrides(aws: stub.url) { try await body(stub) }
+            let result = try await $stubEndpoint.withValue(stub.url) { try await body(stub) }
             stub.stop()
             return result
         } catch {

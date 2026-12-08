@@ -889,12 +889,20 @@ final class ScriptedMySQLSession: @unchecked Sendable {
     @discardableResult
     private func send(_ payload: [UInt8], sequence: UInt8) async throws -> UInt8 {
         let (bytes, next) = MySQLPackets.frame(payload, sequenceID: sequence)
+        try await write(bytes)
+        return next
+    }
+
+    /// How many bytes of a result's rows go out in one write, at least (a row's packet isn't split).
+    static let rowWrite = 16 << 10
+
+    /// Writes packets already framed, returning once the connection has taken them.
+    private func write(_ bytes: [UInt8]) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             connection.send(content: Data(bytes), completion: .contentProcessed { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             })
         }
-        return next
     }
 
     // MARK: Signing in
@@ -1367,10 +1375,21 @@ final class ScriptedMySQLSession: @unchecked Sendable {
             sequence = try await send(count.bytes, sequence: sequence)
             for column in columns { sequence = try await send(column.definition.packet, sequence: sequence) }
             if !capabilities.contains(.deprecateEOF) { sequence = try await send(eof(), sequence: sequence) }
+            // The rows go out as a server writes them, many to a write, rather than each waiting for the last to be taken:
+            // on a busy Mac those waits alone made a few thousand rows take longer than a client gives a stopped
+            // statement to end.
+            var pending: [UInt8] = []
             for row in rows {
                 let payload = binary ? Self.binaryRow(row, columns: columns) : Self.textRow(row, columns: columns)
-                sequence = try await send(payload, sequence: sequence)
+                let (bytes, next) = MySQLPackets.frame(payload, sequenceID: sequence)
+                pending += bytes
+                sequence = next
+                if pending.count >= Self.rowWrite {
+                    try await write(pending)
+                    pending.removeAll(keepingCapacity: true)
+                }
             }
+            if !pending.isEmpty { try await write(pending) }
             if capabilities.contains(.deprecateEOF) {
                 var end = ok(warnings: warnings, more: more)
                 end[0] = 0xFE

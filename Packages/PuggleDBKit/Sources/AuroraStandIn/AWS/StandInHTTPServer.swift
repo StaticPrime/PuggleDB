@@ -39,9 +39,20 @@ package final class StandInHTTPServer: Sendable {
 
     /// One response.
     package struct Response: Sendable {
+        /// How a response ends its connection, for tests of a client's handling of broken replies.
+        package enum Ending: Sendable, Hashable {
+            /// The response is sent, and the connection stays open when the client asked for that.
+            case reply
+            /// Nothing is sent: the connection is closed.
+            case drop
+            /// The status line and headers are sent, promising a body that never comes: the connection is reset instead.
+            case reset
+        }
+
         package var status: Int
         package var headers: [(name: String, value: String)]
         package var body: Data
+        package var ending: Ending = .reply
 
         package init(status: Int, headers: [(name: String, value: String)] = [], body: Data = Data()) {
             self.status = status
@@ -60,11 +71,14 @@ package final class StandInHTTPServer: Sendable {
         self.connections = connections
     }
 
-    /// Starts listening and answers every request with `handler`.
-    package static func start(label: String, handler: @escaping @Sendable (Request) async -> Response) async throws -> StandInHTTPServer {
+    /// Starts listening and answers every request with `handler`: in plain HTTP, or over TLS with `tls`.
+    package static func start(label: String, tls: NWProtocolTLS.Options? = nil,
+                              handler: @escaping @Sendable (Request) async -> Response) async throws -> StandInHTTPServer {
         let connections = OSAllocatedUnfairLock<[ObjectIdentifier: NWConnection]>(initialState: [:])
         let queue = DispatchQueue(label: label + ".connections")
-        let listener = try await StandInListener.start(parameters: StandInListener.tcpParameters(), label: label) { connection in
+        let parameters = StandInListener.tcpParameters()
+        if let tls { parameters.defaultProtocolStack.applicationProtocols.insert(tls, at: 0) }
+        let listener = try await StandInListener.start(parameters: parameters, label: label) { connection in
             connections.withLock { $0[ObjectIdentifier(connection)] = connection }
             Task {
                 await serve(connection, queue: queue, handler: handler)
@@ -92,6 +106,13 @@ package final class StandInHTTPServer: Sendable {
             do {
                 guard let (request, keepsAlive) = try await readRequest(from: connection, buffer: &buffer) else { break }
                 var response = await handler(request)
+                if response.ending == .drop { break }
+                if response.ending == .reset {
+                    let head = "HTTP/1.1 \(response.status) \(reason(response.status))\r\nContent-Length: \(max(response.body.count, 64))\r\n\r\n"
+                    try? await stream.send(Array(head.utf8) + [UInt8](response.body.prefix(response.body.count / 2)))
+                    connection.forceCancel()
+                    return
+                }
                 // A reply to HEAD says how long the body would be itself.
                 if !response.headers.contains(where: { $0.name.lowercased() == "content-length" }) {
                     response.headers.append(("Content-Length", String(response.body.count)))

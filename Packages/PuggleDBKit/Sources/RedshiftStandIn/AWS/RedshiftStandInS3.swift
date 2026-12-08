@@ -69,11 +69,21 @@ public final class RedshiftStandInS3Store: Sendable {
     public static let testLocation = "s3://\(testBucket)/puggledb/"
 
     private let buckets: OSAllocatedUnfairLock<[String: Bucket]>
+    /// Whether every role session gets in where the test user does (the DynamoDB stand-in's roles), not only the COPY
+    /// role's.
+    package let admitsEveryRole: Bool
 
     /// A store holding the two buckets, empty, made a month before `date`.
-    public init(at date: Date = Date()) {
+    public convenience init(at date: Date = Date()) {
+        self.init(at: date, admitsEveryRole: false)
+    }
+
+    /// A store holding the two buckets, empty, made a month before `date`, that lets every role session in with
+    /// `admitsEveryRole`.
+    package init(at date: Date = Date(), admitsEveryRole: Bool) {
         let created = date.addingTimeInterval(-30 * 86_400)
         buckets = OSAllocatedUnfairLock(initialState: [Self.testBucket: Bucket(created: created), Self.privateBucket: Bucket(created: created)])
+        self.admitsEveryRole = admitsEveryRole
     }
 
     // MARK: Objects
@@ -146,6 +156,26 @@ public final class RedshiftStandInS3Store: Sendable {
         return bucket.isEmpty ? nil : (bucket, String(rest[rest.index(after: slash)...]))
     }
 
+    /// The store's bucket a virtual-hosted request names in its `Host` (`puggledb-test-data.s3.us-east-1.amazonaws.com`,
+    /// and its `s3-fips`, `s3.dualstack` and `s3.amazonaws.com` forms); nil for any other host, so a request to S3's own
+    /// name or the stand-in's address stays path-style, and for a bucket the store doesn't have.
+    package func virtualHostedBucket(_ host: String?) -> String? {
+        guard let bucket = Self.bucket(inHost: host), hasBucket(bucket) else { return nil }
+        return bucket
+    }
+
+    /// The bucket an Amazon S3 virtual-hosted host name starts with: what comes before its last `s3` or `s3-fips` label,
+    /// under AWS's domains, without the port; nil for S3's own names and every other host.
+    package static func bucket(inHost host: String?) -> String? {
+        guard var name = host?.lowercased(), !name.hasPrefix("[") else { return nil }
+        if let colon = name.lastIndex(of: ":") { name = String(name[..<colon]) }
+        guard name.hasSuffix(".amazonaws.com") || name.hasSuffix(".amazonaws.com.cn") else { return nil }
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard let s3 = labels.indices.last(where: { $0 > 0 && (labels[$0] == "s3" || labels[$0] == "s3-fips") }) else { return nil }
+        let bucket = labels[..<s3].joined(separator: ".")
+        return bucket.isEmpty ? nil : bucket
+    }
+
     /// One page of `bucket`'s keys that start with `prefix`, after `marker` and `startAfter`, holding at most `limit`
     /// keys and common prefixes together. With a `delimiter`, keys whose rest after the prefix holds it are rolled up
     /// into one common prefix each, up to and including the delimiter. Nil when there's no such bucket.
@@ -200,6 +230,12 @@ public final class RedshiftStandInS3Store: Sendable {
         case .testUser: return true
         case .role(let name): return name == RedshiftStandInAWSSessions.copyRoleName
         }
+    }
+
+    /// Whether `principal` may read and write the objects of `bucket` in this store: as `allows` says, or for any role
+    /// when the store admits every role.
+    func admits(_ principal: Principal, bucket: String) -> Bool {
+        Self.allows(principal, bucket: bucket) || (admitsEveryRole && bucket != Self.privateBucket)
     }
 }
 
@@ -300,13 +336,16 @@ enum RedshiftStandInS3Signature {
 
 /// Amazon S3's REST API over the stand-in's store, path-style (`/bucket/key`), as far as COPY, UNLOAD and a path
 /// picker need it: ListBuckets, ListObjectsV2 (prefix, delimiter, continuation, start-after, url encoding), GetObject
-/// (with a byte range), PutObject, HeadObject, DeleteObject, HeadBucket and GetBucketLocation.
+/// (with a byte range), PutObject, HeadObject, DeleteObject, HeadBucket and GetBucketLocation. A request whose `Host`
+/// names one of the store's buckets (`puggledb-test-data.s3.us-east-1.amazonaws.com`, as AWS's names reach the
+/// stand-in through a proxy or a tunnel) is virtual-hosted: the bucket comes from the host and the key is the whole
+/// path.
 ///
 /// Requests are checked with S3's Signature Version 4 against the test keys and the role sessions AWS STS gave out:
 /// `x-amz-content-sha256` is required, as S3 requires it, and is either the body's SHA-256 or `UNSIGNED-PAYLOAD`. The
 /// `host` signed may be S3's own (`s3.us-east-1.amazonaws.com`, which PuggleDB signs for whatever address it sends
 /// to) or the address the request came to. Errors come in S3's XML, with S3's codes.
-struct RedshiftStandInS3API: Sendable {
+package struct RedshiftStandInS3API: Sendable {
     let configuration: RedshiftStandInConfiguration
     let store: RedshiftStandInS3Store
     let sessions: RedshiftStandInAWSSessions
@@ -334,12 +373,7 @@ struct RedshiftStandInS3API: Sendable {
             let error = RedshiftStandInS3Error(code: "InvalidURI", message: "Couldn't parse the specified URI.", status: 400)
             return ("", errorReply(error, request: request, requestID: requestID))
         }
-        let trimmed = path.drop { $0 == "/" }
-        let bucket = trimmed.isEmpty ? nil : String(trimmed.prefix { $0 != "/" })
-        let key = bucket.flatMap { name -> String? in
-            let rest = trimmed.dropFirst(name.count)
-            return rest.count > 1 ? String(rest.dropFirst()) : nil
-        }
+        let (bucket, key) = Self.address(path: path, virtualHostedBucket: store.virtualHostedBucket(request.header("Host")))
         let action = Self.action(request, bucket: bucket, key: key)
         do throws(RedshiftStandInS3Error) {
             let caller = try verify(request, path: path, bucket: bucket, at: date)
@@ -359,8 +393,21 @@ struct RedshiftStandInS3API: Sendable {
         }
     }
 
+    /// The bucket and key a request's decoded path names: path-style, the bucket first and the key after it; for a
+    /// virtual-hosted request, `virtualHostedBucket` and the whole path as the key. Nil for what the path doesn't name.
+    package static func address(path: String, virtualHostedBucket: String?) -> (bucket: String?, key: String?) {
+        let trimmed = path.drop { $0 == "/" }
+        if let virtualHostedBucket { return (virtualHostedBucket, trimmed.isEmpty ? nil : String(trimmed)) }
+        let bucket = trimmed.isEmpty ? nil : String(trimmed.prefix { $0 != "/" })
+        let key = bucket.flatMap { name -> String? in
+            let rest = trimmed.dropFirst(name.count)
+            return rest.count > 1 ? String(rest.dropFirst()) : nil
+        }
+        return (bucket, key)
+    }
+
     /// The operation a request asks for, as S3 names it.
-    static func action(_ request: StandInHTTPServer.Request, bucket: String?, key: String?) -> String {
+    package static func action(_ request: StandInHTTPServer.Request, bucket: String?, key: String?) -> String {
         let names = Set(request.query.map(\.name))
         switch (request.method, bucket, key) {
         case ("GET", nil, _): return "ListBuckets"
@@ -496,16 +543,16 @@ struct RedshiftStandInS3API: Sendable {
         guard store.hasBucket(bucket) else { throw .noSuchBucket(bucket) }
         switch action {
         case "HeadBucket":
-            guard RedshiftStandInS3Store.allows(caller, bucket: bucket) else { throw .accessDenied }
+            guard store.admits(caller, bucket: bucket) else { throw .accessDenied }
             return StandInHTTPServer.Response(status: 200, headers: headers(requestID) + [("x-amz-bucket-region", configuration.region)])
         case "GetBucketLocation":
             // us-east-1 is an empty constraint.
-            guard RedshiftStandInS3Store.allows(caller, bucket: bucket) else { throw .accessDenied }
+            guard store.admits(caller, bucket: bucket) else { throw .accessDenied }
             let region = configuration.region == "us-east-1" ? "" : StandInXML.escape(configuration.region)
             let text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<LocationConstraint xmlns=\"\(Self.namespace)\">\(region)</LocationConstraint>"
             return StandInHTTPServer.Response(status: 200, headers: [("Content-Type", "application/xml")] + headers(requestID), body: Data(text.utf8))
         case "ListObjectsV2":
-            guard RedshiftStandInS3Store.allows(caller, bucket: bucket) else { throw .accessDenied }
+            guard store.admits(caller, bucket: bucket) else { throw .accessDenied }
             return try listObjects(request, bucket: bucket, requestID: requestID)
         case "ListObjects":
             throw .notImplemented("ListObjects (version 1); send list-type=2 for ListObjectsV2")
@@ -603,7 +650,7 @@ struct RedshiftStandInS3API: Sendable {
         if let unknown = request.query.first(where: { !Self.objectParameters.contains($0.name) }) {
             throw .notImplemented("the \(unknown.name) parameter of \(action)")
         }
-        guard RedshiftStandInS3Store.allows(caller, bucket: bucket) else { throw .accessDenied }
+        guard store.admits(caller, bucket: bucket) else { throw .accessDenied }
         switch action {
         case "PutObject":
             if let md5 = request.header("Content-MD5") {

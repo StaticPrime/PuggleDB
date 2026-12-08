@@ -160,45 +160,16 @@ struct RedshiftSignIn: Sendable {
     /// `timeoutSeconds` (at least 10), or with `CancellationError` when the person cancels.
     func browserSignIn(port: Int, timeoutSeconds: Int, expecting expected: RedshiftSignInListener.Expected, interaction: any RedshiftSignInInteraction,
                        address: (UInt16) async throws -> URL) async throws -> RedshiftSignInListener.Received {
-        guard let requested = UInt16(exactly: port) else {
-            throw RedshiftSignInError.configuration("\(port) isn’t a port the browser can come back to. Use one from 1024 to 65535.")
-        }
-        let listener = RedshiftSignInListener(port: requested, expecting: expected)
-        defer { listener.stop() }
-        let url = try await address(try await listener.start())
         let subject = target.subject
-        await interaction.signInWaiting(.browser(url), for: subject)
-        do {
-            try await interaction.openInBrowser(url, for: subject)
-            let timeout = max(timeoutSeconds, RedshiftSSOSettings.minimumResponseTimeoutSeconds)
-            let received = try await listener.received(within: .seconds(timeout))
-            await interaction.signInWaiting(nil, for: subject)
-            return received
-        } catch {
-            await interaction.signInWaiting(nil, for: subject)
-            throw error
-        }
+        return try await AWSBrowserSignIn.run(port: port, timeoutSeconds: max(timeoutSeconds, RedshiftSSOSettings.minimumResponseTimeoutSeconds),
+                                              expecting: expected, address: address,
+                                              waiting: { url in await interaction.signInWaiting(url.map { .browser($0) }, for: subject) },
+                                              open: { url in try await interaction.openInBrowser(url, for: subject) })
     }
 
     /// The code the browser brought back; the identity provider's refusal in a sentence when it sent an error instead.
     static func code(in received: RedshiftSignInListener.Received, from provider: String) throws -> String {
-        if let error = received.error {
-            let said = cleaned(received.errorDescription)
-            let detail = "\(provider) said: " + (said.map { $0 + " (\(error))" } ?? error)
-            switch error {
-            case "access_denied":
-                throw RedshiftSignInError(.refused, "\(provider) didn’t sign you in: the sign-in was declined, or this account may not use the app.", detail: detail)
-            case "consent_required", "interaction_required", "login_required":
-                throw RedshiftSignInError(.refused, "\(provider) needs more from you before it signs you in. Sign in again and finish every step in the browser.",
-                                          detail: detail)
-            default:
-                throw RedshiftSignInError(.refused, "\(provider) didn’t sign you in.", detail: detail)
-            }
-        }
-        guard let code = received.code else {
-            throw RedshiftSignInError(.invalidReply, "\(provider) sent the browser back without a sign-in code.")
-        }
-        return code
+        try AWSBrowserSignIn.code(in: received, from: provider)
     }
 
     // MARK: Refresh tokens
@@ -241,7 +212,6 @@ struct RedshiftSignIn: Sendable {
 
     /// The text trimmed; nil when that leaves nothing.
     static func cleaned(_ text: String?) -> String? {
-        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
-        return text
+        AWSBrowserSignIn.cleaned(text)
     }
 }

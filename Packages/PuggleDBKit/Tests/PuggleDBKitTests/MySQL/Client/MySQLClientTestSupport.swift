@@ -54,6 +54,18 @@ enum MySQLClientTestSupport {
         return await condition()
     }
 
+    /// The connect timeout of tests where it has to run out on what follows the sign-in, a profile's init statement: room
+    /// for the sign-in, which with thousands of tests starting at once on a busy Mac has taken longer than ten seconds.
+    static let connectTimeoutPastSignInSeconds = 20
+
+    /// The connect timeout of the tests where a paused instance holds the greeting (`wakingGreetingDelay`). Each sign-in
+    /// has it too, the session's own connection's included, and with thousands of tests starting at once on a busy Mac
+    /// a sign-in has taken longer than ten seconds.
+    static let wakingConnectTimeoutSeconds = 20
+    /// How long a waking instance holds the greeting in those tests: past the connect timeout, so a greeting limit cut
+    /// to the connect timeout fails, and past the three seconds after which the wait is reported.
+    static let wakingGreetingDelay = Duration.milliseconds(21_500)
+
     /// The test AWS keys the Aurora stand-in and the scripted server know.
     static let keys = AWSCredentials(accessKeyID: "AKIAPUGGLEDBTEST0001", secretAccessKey: "PuggleDBTestSecretAccessKey0000000000001")
 
@@ -83,7 +95,8 @@ final class MySQLBridgeTarget: SSHTestTarget, @unchecked Sendable {
     private func connect(_ reply: @escaping @Sendable ([UInt8]) async -> Void) -> NWConnection {
         lock.withLock {
             if let connection { return connection }
-            let connection = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port) ?? .any, using: .tcp)
+            // From a free local port of its own, so a port an SSH tunnel's connection asked for can't refuse it.
+            let connection = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port) ?? .any, using: LoopbackConnection.ownLocalPort(.tcp))
             connection.start(queue: DispatchQueue(label: "MySQLBridgeTarget"))
             self.connection = connection
             Self.pump(connection, reply)

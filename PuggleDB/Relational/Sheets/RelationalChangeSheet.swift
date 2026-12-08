@@ -312,6 +312,9 @@ protocol RelationalChangeRunning: RelationalConnectionDisplay {
     var isConnected: Bool { get }
     /// The kind’s SQL, for coloring the review.
     var changeSyntax: any RelationalSyntax { get }
+    /// What the review calls the statements it shows: SQL, unless the kind’s language has a name of its own
+    /// (DynamoDB’s PartiQL).
+    var changeLanguage: String { get }
     /// Whether a change that’s running can be stopped (`RelationalChangeState.stop`): cancelling it has the server stop
     /// the statement that’s running. No, unless the kind says so (`RelationalChangeLocking`).
     var stopsChanges: Bool { get }
@@ -321,6 +324,7 @@ protocol RelationalChangeRunning: RelationalConnectionDisplay {
 
 extension RelationalChangeRunning {
     var stopsChanges: Bool { false }
+    var changeLanguage: String { "SQL" }
 }
 
 /// The Review SQL sheet’s contents: what the change does, its choices, the exact SQL they make, and Run. A change
@@ -533,7 +537,7 @@ struct RelationalReviewPane: View {
             }
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text("SQL").font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
+                    Text(state.connection.changeLanguage).font(.db(11, .semibold)).foregroundStyle(Theme.textSecondary)
                     Spacer()
                     Button {
                         NSPasteboard.general.clearContents()
@@ -542,10 +546,10 @@ struct RelationalReviewPane: View {
                         Label("Copy", systemImage: "doc.on.doc").font(.db(11))
                     }
                     .buttonStyle(.borderless)
-                    .help("Copy the SQL")
+                    .help("Copy the \(state.connection.changeLanguage)")
                 }
                 RelationalSQLText(text: state.change.script, syntax: state.connection.changeSyntax, showsLineNumbers: false, wraps: true, fontSize: 12,
-                                  accessibilityLabel: "SQL to run")
+                                  accessibilityLabel: "\(state.connection.changeLanguage) to run")
                     .frame(height: sqlHeight)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Theme.bar))
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.divider))

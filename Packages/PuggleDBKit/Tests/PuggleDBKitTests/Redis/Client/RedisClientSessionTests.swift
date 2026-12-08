@@ -322,15 +322,18 @@ struct RedisClientSessionTests {
             settings.respond = { command, _ in command.name == "HANG" ? .silence : nil }
         }
         defer { server.stop() }
-        let session = try await server.connect { $0.commandTimeoutSeconds = 1 }
+        // Every command has the timeout, the connect's own questions and the fresh connection's PING too: five seconds
+        // leaves them room on a busy Mac, and is still far from the default's thirty.
+        let session = try await server.connect { $0.commandTimeoutSeconds = 5 }
         let clock = ContinuousClock()
         let start = clock.now
         await #expect(throws: DatabaseError.connection(
-            message: "127.0.0.1:\(server.port) didn’t answer HANG within 1 second, so PuggleDB closed the connection. If the server needs longer, raise the command timeout in the connection’s settings."
+            message: "127.0.0.1:\(server.port) didn’t answer HANG within 5 seconds, so PuggleDB closed the connection. If the server needs longer, raise the command timeout in the connection’s settings."
         )) {
             _ = try await session.send(RedisCommand("HANG"), database: 0)
         }
-        #expect(start.duration(to: clock.now) < .seconds(5))
+        let waited = start.duration(to: clock.now)
+        #expect(waited >= .seconds(5) && waited < .seconds(20), "waited \(waited)")
         #expect(server.lines.filter { $0 == "HANG" }.count == 1)
         #expect(try await session.send(RedisCommand("PING"), database: 0) == .simple("PONG"))
         await session.disconnect()
@@ -338,20 +341,19 @@ struct RedisClientSessionTests {
 
     @Test("Blocking commands wait for their own timeout plus the command timeout, or as long as it takes for 0: catches BLPOP cut off by the default timeout")
     func blockingCommands() async throws {
+        // Each reply comes after the command timeout alone has run out, and well within the timeout plus the time the
+        // command blocks, so a busy Mac's slower replies still come in time (and a limit that leaves the blocking time out
+        // still fails). The connect's own questions get the five seconds too.
         let server = try await ScriptedRedisServer.start { settings in
             settings.respond = { command, _ in
-                switch command.name {
-                case "BLPOP": .delay(.milliseconds(1_800), then: .value(.null))
-                case "XREAD": .delay(.milliseconds(1_500), then: .value(.null))
-                default: nil
-                }
+                ["BLPOP", "XREAD"].contains(command.name) ? .delay(.milliseconds(5_500), then: .value(.null)) : nil
             }
         }
         defer { server.stop() }
-        let session = try await server.connect { $0.commandTimeoutSeconds = 1 }
-        #expect(try await session.send(RedisCommand("BLPOP", "queue", "2"), database: 0) == .null)
+        let session = try await server.connect { $0.commandTimeoutSeconds = 5 }
+        #expect(try await session.send(RedisCommand("BLPOP", "queue", "10"), database: 0) == .null)
         #expect(try await session.send(RedisCommand("BLPOP", "queue", "0"), database: 0) == .null)
-        #expect(try await session.send(RedisCommand("XREAD", "COUNT", "1", "BLOCK", "1000", "STREAMS", "s", "$"), database: 0) == .null)
+        #expect(try await session.send(RedisCommand("XREAD", "COUNT", "1", "BLOCK", "10000", "STREAMS", "s", "$"), database: 0) == .null)
         await session.disconnect()
     }
 

@@ -114,6 +114,12 @@ enum KeyboardShortcutsSheet {
             ("Run the line", "Return"), ("Walk back and forward through what you typed", "↑ / ↓"), ("Complete a command’s name", "Tab / ⇧Tab"),
             ("Clear the output", "⌘K, or type clear"), ("Stop a running command", "⌃C"),
         ]),
+        ("Amazon DynamoDB windows", [
+            ("Open the selected table, index or row (in the sidebar)", "Return or double-click"),
+            ("New PartiQL console on the selected connection", "⌥⌘N"), ("Reveal the tab’s table in the sidebar", "⇧⌘J"),
+            ("Refresh the tab, or what the sidebar has selected", "⌘R"), ("Clear the table filter (in its field)", "Esc"),
+            ("Disconnect", "⌃⌥D"),
+        ]),
         ("Connection editors", [
             ("Save & Connect", "Return"), ("Cancel", "Esc"), ("Add the tag (or Redis key delimiter) typed", "Return in its field"),
         ]),

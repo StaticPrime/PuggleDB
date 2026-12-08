@@ -33,14 +33,16 @@ struct AuroraSessionEventTests {
 
     @Test("A later connection held while a paused instance wakes tells the handler how long it has waited, then that it’s open: catches a console’s first run sitting on “Connecting…” for a wake-up")
     func laterConnectionWaking() async throws {
+        // The session's own connection greets at once; the later one waits for the wake.
         let server = try await ScriptedMySQLServer.start { settings in
             settings.auroraVersion = "3.10.2"
-            settings.greetingDelay = .milliseconds(4_500)
+            settings.greetingDelay = MySQLClientTestSupport.wakingGreetingDelay
+            settings.greetingDelayStartsAfter = 1
         }
         defer { server.stop() }
         var profile = server.profile()
         profile.kind = .auroraMySQL
-        profile.connectTimeoutSeconds = 3
+        profile.connectTimeoutSeconds = MySQLClientTestSupport.wakingConnectTimeoutSeconds
         let session = try await MySQLConnector(appVersion: "9.9.9").connect(profile, secrets: server.secrets)
         let recorder = EventRecorder()
         session.setEventHandler(recorder.handler)
@@ -57,12 +59,12 @@ struct AuroraSessionEventTests {
     func laterConnectionWakingWhenTheServerIsAurora() async throws {
         let server = try await ScriptedMySQLServer.start { settings in
             settings.auroraVersion = "3.10.2"
-            settings.greetingDelay = .milliseconds(4_500)
+            settings.greetingDelay = MySQLClientTestSupport.wakingGreetingDelay
             settings.greetingDelayStartsAfter = 1
         }
         defer { server.stop() }
         var profile = server.profile()
-        profile.connectTimeoutSeconds = 3
+        profile.connectTimeoutSeconds = MySQLClientTestSupport.wakingConnectTimeoutSeconds
         let session = try await MySQLConnector(appVersion: "9.9.9").connect(profile, secrets: server.secrets)
         let recorder = EventRecorder()
         session.setEventHandler(recorder.handler)
@@ -133,12 +135,12 @@ struct AuroraSessionEventTests {
     func testConnectionWaking() async throws {
         let server = try await ScriptedMySQLServer.start { settings in
             settings.auroraVersion = "3.10.2"
-            settings.greetingDelay = .milliseconds(4_500)
+            settings.greetingDelay = MySQLClientTestSupport.wakingGreetingDelay
         }
         defer { server.stop() }
         var profile = server.profile()
         profile.kind = .auroraMySQL
-        profile.connectTimeoutSeconds = 3
+        profile.connectTimeoutSeconds = MySQLClientTestSupport.wakingConnectTimeoutSeconds
         let steps = MySQLStepRecorder()
         _ = try await MySQLConnector(appVersion: "9.9.9").test(profile, secrets: server.secrets, progress: steps.progress)
         let waking = steps.all.filter { $0.kind == .connecting && $0.outcome == .running && $0.detail.hasPrefix("Waking the database up (") }

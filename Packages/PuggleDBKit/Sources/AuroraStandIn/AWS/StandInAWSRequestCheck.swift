@@ -52,13 +52,23 @@ package struct StandInAWSTemporaryKey: Sendable {
 ///
 /// By default only the long-term test keys sign, and only AWS Secrets Manager speaks JSON. The Redshift stand-in adds
 /// the JSON services it plays (`jsonServices`) and STS's temporary keys (`temporaryKeys`): a request signed with one
-/// must carry its session token, and an expired one is refused with ExpiredToken.
+/// must carry its session token, and an expired one is refused with ExpiredToken. The DynamoDB stand-in also takes a
+/// second account's long-term keys (`otherKeys`), names the hosts a signature may be made for (`hostCandidates`: its
+/// FIPS, dual-stack, account-based, Streams and VPC endpoint names) and may change how far off a date may be
+/// (`window`); `inspect` says which host a signature was made for.
 package struct StandInAWSRequestCheck: Sendable {
     let credentials: AWSCredentials
     /// The services whose errors are named the JSON way.
     package var jsonServices: Set<String> = ["secretsmanager"]
     /// The temporary key with an access key ID, when there is one; nil takes none, so every session token is refused.
     package var temporaryKeys: (@Sendable (String) -> StandInAWSTemporaryKey?)?
+    /// Other long-term keys it takes besides `credentials`, by access key ID; nil takes none.
+    package var otherKeys: (@Sendable (String) -> AWSCredentials?)?
+    /// The hosts a request's signature may be made for, given the credential scope's service and region, tried in
+    /// order; nil (or an empty list) for the service's own endpoint, and `sts.amazonaws.com` for AWS STS.
+    package var hostCandidates: (@Sendable (_ service: String, _ region: String, _ request: StandInHTTPServer.Request) -> [String])?
+    /// How far a request's date may be from the stand-in's clock: 15 minutes unless set.
+    package var window: TimeInterval = Self.allowedSkew
 
     /// How far a request’s date may be from the stand-in’s clock.
     static let allowedSkew: TimeInterval = 15 * 60
@@ -92,8 +102,23 @@ package struct StandInAWSRequestCheck: Sendable {
         }
     }
 
-    /// Checks `request`'s signature and says which keys signed it.
-    package func verify(_ request: StandInHTTPServer.Request, now: Date = Date()) -> Verdict {
+    /// What `inspect` found: the verdict, and for an accepted request the host its signature was made for.
+    package struct Inspection: Sendable {
+        package var verdict: Verdict
+        /// The host the signature names ("dynamodb-fips.us-east-1.amazonaws.com"); nil when it was refused.
+        package var host: String?
+    }
+
+    /// Checks `request`'s signature and says which keys signed it and which host the signature was made for.
+    package func inspect(_ request: StandInHTTPServer.Request, now: Date = Date()) -> Inspection {
+        var host: String?
+        let verdict = verify(request, now: now) { host = $0 }
+        return Inspection(verdict: verdict, host: host)
+    }
+
+    /// Checks `request`'s signature and says which keys signed it; `matched` hears the host an accepted signature was
+    /// made for.
+    package func verify(_ request: StandInHTTPServer.Request, now: Date = Date(), matched: ((String) -> Void)? = nil) -> Verdict {
         let guessed: StandInAWSProtocol = request.header("X-Amz-Target") != nil ? .json : .query
         guard let authorization = request.header("Authorization") else {
             return .refused(guessed == .json ? StandInAWSError(code: "MissingAuthenticationTokenException", message: "Missing Authentication Token")
@@ -121,6 +146,8 @@ package struct StandInAWSRequestCheck: Sendable {
         let signer: AWSCredentials
         if scope[0] == credentials.accessKeyID, token == nil {
             signer = credentials
+        } else if token == nil, let other = otherKeys?(scope[0]) {
+            signer = other
         } else if let token, let key = temporaryKeys?(scope[0]), key.credentials.sessionToken == token {
             guard now < key.expiration else {
                 let message = "The security token included in the request is expired"
@@ -136,17 +163,21 @@ package struct StandInAWSRequestCheck: Sendable {
         guard let stamp = request.header("X-Amz-Date"), let date = AWSRequestSignature.date(fromAMZDate: stamp) else {
             return .refused(Self.incomplete("Authorization header requires existence of either a ‘X-Amz-Date’ or a ‘Date’ header.", style), style)
         }
-        if now.timeIntervalSince(date) > Self.allowedSkew {
-            let earliest = AWSRequestSignature.amzDate(now.addingTimeInterval(-Self.allowedSkew))
-            return .refused(Self.mismatch("Signature expired: \(stamp) is now earlier than \(earliest) (\(AWSRequestSignature.amzDate(now)) - 15 min.)", style), style)
+        let minutes = Int((window / 60).rounded())
+        if now.timeIntervalSince(date) > window {
+            let earliest = AWSRequestSignature.amzDate(now.addingTimeInterval(-window))
+            return .refused(Self.mismatch("Signature expired: \(stamp) is now earlier than \(earliest) (\(AWSRequestSignature.amzDate(now)) - \(minutes) min.)", style), style)
         }
-        if date.timeIntervalSince(now) > Self.allowedSkew {
-            let latest = AWSRequestSignature.amzDate(now.addingTimeInterval(Self.allowedSkew))
-            return .refused(Self.mismatch("Signature not yet current: \(stamp) is still later than \(latest) (\(AWSRequestSignature.amzDate(now)) + 15 min.)", style), style)
+        if date.timeIntervalSince(now) > window {
+            let latest = AWSRequestSignature.amzDate(now.addingTimeInterval(window))
+            return .refused(Self.mismatch("Signature not yet current: \(stamp) is still later than \(latest) (\(AWSRequestSignature.amzDate(now)) + \(minutes) min.)", style), style)
         }
         let names = signedHeaders.split(separator: ";").map { String($0).lowercased() }
-        var hosts = [AWSServiceEndpoints.realHost(service: service, region: region)]
-        if service == "sts" { hosts.append("sts.amazonaws.com") }
+        var hosts = hostCandidates?(service, region, request) ?? []
+        if hosts.isEmpty {
+            hosts = [AWSServiceEndpoints.realHost(service: service, region: region)]
+            if service == "sts" { hosts.append("sts.amazonaws.com") }
+        }
         for host in hosts {
             var headers: [(name: String, value: String)] = []
             var complete = true
@@ -164,6 +195,7 @@ package struct StandInAWSRequestCheck: Sendable {
                                                              credentials: signer, region: region, service: service, date: date)
             let expectedSignature = expected.components(separatedBy: "Signature=").last ?? ""
             if StandInScramble.matches(Array(expectedSignature.utf8), Array(signature.lowercased().utf8)) {
+                matched?(host)
                 return .accepted(service: service, region: region, signer: signer)
             }
         }

@@ -722,13 +722,15 @@ final class ScriptedTDSSession: @unchecked Sendable {
         if server?.settings.entra?.acceptedTokens.contains(token) == true { accept(login) } else { refuse(18456, "Login failed for user '<token-identified principal>'.") }
     }
 
-    /// Refuses the sign-in with `number` and closes the connection.
+    /// Refuses the sign-in with `number` and ends the connection as a server does, closing its side after the refusal: the
+    /// client reads the refusal before the close however busy the Mac is, where a close at a set time could throw away a
+    /// refusal not yet sent.
     private func refuse(_ number: Int, _ text: String) {
         var writer = TDSWriter()
         writer.raw(message(text, number: number, level: 14, state: 1, isError: true))
         writer.raw(done(status: 0x0002))
         send(writer.bytes)
-        queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.close() }
+        connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
     }
 
     /// The login response for an accepted sign-in.

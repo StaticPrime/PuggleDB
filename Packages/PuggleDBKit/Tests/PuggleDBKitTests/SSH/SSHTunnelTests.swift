@@ -38,7 +38,9 @@ final class TunnelHarness: Sendable {
         profile.apply(try ConnectionString.parse(uri))
         profile.transport = .ssh
         profile.ssh = SSHSettings(host: "bastion.example.com", username: "deploy")
-        profile.connectTimeoutMS = 5_000
+        // Room for the SSH handshake, whose Diffie-Hellman takes seconds in a debug build on a Mac busy running every
+        // suite at once. No test here waits for this limit: each failure it checks comes from the SSH server's answer.
+        profile.connectTimeoutMS = 20_000
         configure(&profile)
         return ConnectionRequest(profile: profile, secrets: ConnectionSecrets(sshPassword: SSHHarness.password))
     }

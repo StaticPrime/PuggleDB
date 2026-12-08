@@ -335,6 +335,16 @@ public struct TaskDefinition: Identifiable, Hashable, Sendable, Codable {
         case sqliteMaintenance(SQLiteMaintenanceTask)
         /// A SQLite database copied to a file.
         case sqliteBackup(SQLiteBackupTask)
+        /// Amazon DynamoDB tables' items written to files.
+        case dynamoDBExport(DynamoDBExportTask)
+        /// A file read into an Amazon DynamoDB table.
+        case dynamoDBImport(DynamoDBImportTask)
+        /// Amazon DynamoDB tables' items copied between connections.
+        case dynamoDBCopy(DynamoDBCopyTask)
+        /// On-demand backups of Amazon DynamoDB tables.
+        case dynamoDBBackup(DynamoDBBackupTask)
+        /// PartiQL statements run on an Amazon DynamoDB connection.
+        case dynamoDBPartiQL(DynamoDBPartiQLTask)
     }
 
     public var id: UUID
@@ -381,6 +391,11 @@ public struct TaskDefinition: Identifiable, Hashable, Sendable, Codable {
         case .sqlServerMaintenance(let task): [task.connectionID]
         case .sqliteMaintenance(let task): [task.connectionID]
         case .sqliteBackup(let task): [task.connectionID]
+        case .dynamoDBExport(let task): [task.connectionID]
+        case .dynamoDBImport(let task): [task.connectionID]
+        case .dynamoDBCopy(let task): [task.sourceConnectionID, task.targetConnectionID]
+        case .dynamoDBBackup(let task): [task.connectionID]
+        case .dynamoDBPartiQL(let task): [task.connectionID]
         }
     }
 
@@ -578,6 +593,10 @@ public struct TaskRunner: Sendable {
     /// isn’t of such a kind).
     public typealias RelationalSessions = @Sendable (ConnectionProfile.ID) async throws -> any RelationalSession
 
+    /// A live session for a saved Amazon DynamoDB connection, as `Sessions` is for MongoDB ones: `MissingConnection`
+    /// for one that’s no longer saved (or isn’t a DynamoDB connection).
+    public typealias DynamoDBSessions = @Sendable (ConnectionProfile.ID) async throws -> DynamoDBSession
+
     /// What `sessions` throws for a connection that isn't saved any more: the run fails with "Its connection was
     /// deleted."
     public struct MissingConnection: Error, Hashable, Sendable, LocalizedError {
@@ -594,6 +613,7 @@ public struct TaskRunner: Sendable {
     public let postgresSessions: PostgresSessions
     public let redisSessions: RedisSessions
     public let relationalSessions: RelationalSessions
+    public let dynamoDBSessions: DynamoDBSessions
     /// Whose time zone dates a dated export's names.
     public let calendar: Calendar
     /// When runs start and finish.
@@ -606,14 +626,17 @@ public struct TaskRunner: Sendable {
     ///     connection were deleted.
     ///   - redisSessions: sessions for Redis tasks' connections, likewise.
     ///   - relationalSessions: sessions for the relational and SQL Server tasks' connections, likewise.
+    ///   - dynamoDBSessions: sessions for Amazon DynamoDB tasks' connections, likewise.
     public init(sessions: @escaping Sessions, postgresSessions: @escaping PostgresSessions = { throw MissingConnection($0) },
                 redisSessions: @escaping RedisSessions = { throw MissingConnection($0) },
-                relationalSessions: @escaping RelationalSessions = { throw MissingConnection($0) }, calendar: Calendar = .autoupdatingCurrent,
+                relationalSessions: @escaping RelationalSessions = { throw MissingConnection($0) },
+                dynamoDBSessions: @escaping DynamoDBSessions = { throw MissingConnection($0) }, calendar: Calendar = .autoupdatingCurrent,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.sessions = sessions
         self.postgresSessions = postgresSessions
         self.redisSessions = redisSessions
         self.relationalSessions = relationalSessions
+        self.dynamoDBSessions = dynamoDBSessions
         self.calendar = calendar
         self.now = now
     }
@@ -631,7 +654,7 @@ public struct TaskRunner: Sendable {
         var run = TaskRun(taskID: task.id, started: started, finished: started, outcome: .succeeded, wasScheduled: scheduled)
         let execution = TaskExecution(sessions: sessions, postgresSessions: postgresSessions, postgresServices: postgresServices,
                                       redisSessions: redisSessions, relationalSessions: relationalSessions, calendar: calendar, started: started,
-                                      stop: stop, progress: progress)
+                                      stop: stop, progress: progress, dynamoDBSessions: dynamoDBSessions)
         do {
             try await execution.perform(task.job).apply(to: &run)
         } catch {

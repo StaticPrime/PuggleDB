@@ -37,7 +37,8 @@ final class ScriptedAWSEndpoint: Sendable {
         var accessKeyID: String
         /// The `Authorization` header as sent; nil for an unsigned request.
         var authorization: String?
-        /// Whether the signature is the one AWS would compute for the real host.
+        /// Whether the signature is the one AWS would compute for the real host (or, for an endpoint that checks the
+        /// host sent, for the `Host` header as it came).
         var signatureMatches: Bool
 
         /// Whether the request carried a signature.
@@ -54,25 +55,33 @@ final class ScriptedAWSEndpoint: Sendable {
         self.log = log
     }
 
-    /// The services that speak JSON 1.1, whose errors are JSON.
-    static let jsonServices: Set<String> = ["secretsmanager", "redshift-serverless"]
+    /// The services that speak JSON (1.1, or 1.0 for Amazon DynamoDB, DynamoDB Streams and Amazon CloudWatch), whose
+    /// errors are JSON.
+    static let jsonServices: Set<String> = ["secretsmanager", "redshift-serverless", "dynamodb", "monitoring", "application-autoscaling", "kms",
+                                            "kinesis", "dax"]
 
-    /// An endpoint listening on a free port, taking any of `credentials`.
-    static func start(credentials: [AWSCredentials] = [AuroraTestSupport.credentials, AuroraTestSupport.temporaryCredentials],
+    /// The services that speak JSON 1.0, whose errors carry that content type.
+    static let json10Services: Set<String> = ["dynamodb", "monitoring"]
+
+    /// An endpoint listening on a free port, taking any of `credentials`. `checksSentHost` checks signatures against the
+    /// `Host` header as it came (an endpoint a connection names, signed for itself), not the service's real host.
+    static func start(credentials: [AWSCredentials] = [AuroraTestSupport.credentials, AuroraTestSupport.temporaryCredentials], checksSentHost: Bool = false,
                       respond: @escaping Respond) async throws -> ScriptedAWSEndpoint {
         let log = LockedValue<[Call]>([])
         let server = try await TestHTTPServer.start { request in
-            let call = read(request, credentials: credentials)
+            let call = read(request, credentials: credentials, checksSentHost: checksSentHost)
             log.withLock { $0.append(call) }
             if call.isSigned {
                 let isJSON = jsonServices.contains(call.service)
+                let contentType = json10Services.contains(call.service) ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1"
                 guard credentials.contains(where: { $0.accessKeyID == call.accessKeyID }) else {
-                    return isJSON ? AWSReplies.jsonError("UnrecognizedClientException", "The security token included in the request is invalid.", status: 400)
+                    return isJSON ? AWSReplies.jsonError("UnrecognizedClientException", "The security token included in the request is invalid.", status: 400,
+                                                         contentType: contentType)
                         : AWSReplies.xmlError("InvalidClientTokenId", "The security token included in the request is invalid.", status: 403)
                 }
                 guard call.signatureMatches else {
                     let message = "The request signature we calculated does not match the signature you provided."
-                    return isJSON ? AWSReplies.jsonError("InvalidSignatureException", message, status: 400)
+                    return isJSON ? AWSReplies.jsonError("InvalidSignatureException", message, status: 400, contentType: contentType)
                         : AWSReplies.xmlError("SignatureDoesNotMatch", message, status: 403)
                 }
             }
@@ -83,6 +92,9 @@ final class ScriptedAWSEndpoint: Sendable {
 
     /// Where the endpoint listens: what `AWSServiceEndpoints.override` takes.
     var url: URL { URL(string: server.baseURL) ?? URL(fileURLWithPath: "/") }
+
+    /// The port it listens on, on 127.0.0.1.
+    var port: UInt16 { server.port }
 
     /// Every request, in order.
     var calls: [Call] { log.value }
@@ -107,7 +119,7 @@ final class ScriptedAWSEndpoint: Sendable {
     }
 
     /// A request read as AWS reads it, a signature checked with the matching keys.
-    private static func read(_ request: TestHTTPServer.Request, credentials: [AWSCredentials]) -> Call {
+    private static func read(_ request: TestHTTPServer.Request, credentials: [AWSCredentials], checksSentHost: Bool) -> Call {
         let authorization = request.headers["authorization"]
         var credential: [Substring] = []
         var signedHeaders: [String] = []
@@ -135,7 +147,8 @@ final class ScriptedAWSEndpoint: Sendable {
         if authorization != nil, let date = request.headers["x-amz-date"].flatMap(AWSRequestSignature.date(fromAMZDate:)), !service.isEmpty,
            let keys = credentials.first(where: { $0.accessKeyID == accessKeyID }) {
             let headers: [(name: String, value: String)] = signedHeaders.map { name in
-                (name, name == "host" ? AWSServiceEndpoints.realHost(service: service, region: region) : request.headers[name] ?? "")
+                let host = checksSentHost ? request.headers["host"] ?? "" : AWSServiceEndpoints.realHost(service: service, region: region)
+                return (name, name == "host" ? host : request.headers[name] ?? "")
             }
             let expected = AWSRequestSignature.authorization(method: request.method, path: request.path, query: request.query.map { ($0.key, $0.value) },
                                                              headers: headers, body: request.body, credentials: keys, region: region, service: service,
@@ -181,10 +194,35 @@ enum AWSReplies {
         TestHTTPServer.Response(status: 200, headers: ["Content-Type": "application/x-amz-json-1.1", "x-amzn-RequestId": requestID], body: Data(text.utf8))
     }
 
-    /// A JSON 1.1 error, `{"__type": "…", "message": "…"}`, with the request ID in its header.
-    static func jsonError(_ type: String, _ message: String, status: Int, requestID: String = "c0ffee00-0000-4000-8000-000000000042") -> TestHTTPServer.Response {
+    /// A JSON 1.1 error, `{"__type": "…", "message": "…"}`, with the request ID in its header (and JSON 1.0's content
+    /// type when given).
+    static func jsonError(_ type: String, _ message: String, status: Int, requestID: String = "c0ffee00-0000-4000-8000-000000000042",
+                          contentType: String = "application/x-amz-json-1.1") -> TestHTTPServer.Response {
         let object = ["__type": type, "message": message]
         let body = (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
-        return TestHTTPServer.Response(status: status, headers: ["Content-Type": "application/x-amz-json-1.1", "x-amzn-RequestId": requestID], body: body)
+        return TestHTTPServer.Response(status: status, headers: ["Content-Type": contentType, "x-amzn-RequestId": requestID], body: body)
+    }
+
+    /// A JSON 1.0 reply (Amazon DynamoDB's), as DynamoDB sends it: the body as written, its request ID, and the
+    /// body’s CRC-32 in `x-amz-crc32` (left out when `crc32` is false).
+    static func json10(_ text: String, status: Int = 200, requestID: String = "c0ffee00-0000-4000-8000-0000000000dd",
+                       crc32: Bool = true) -> TestHTTPServer.Response {
+        let body = Data(text.utf8)
+        var headers = ["Content-Type": "application/x-amz-json-1.0", "x-amzn-RequestId": requestID]
+        if crc32 {
+            var checksum = CRC32()
+            checksum.update(Array(body))
+            headers["x-amz-crc32"] = String(checksum.value)
+        }
+        return TestHTTPServer.Response(status: status, headers: headers, body: body)
+    }
+
+    /// A JSON 1.0 error, `{"__type": "com.amazonaws.dynamodb.v20120810#…", "message": "…"}`, as DynamoDB sends it:
+    /// its type with the namespace, and the body's CRC-32.
+    static func json10Error(_ type: String, _ message: String, status: Int = 400, extra: String = "",
+                            requestID: String = "c0ffee00-0000-4000-8000-0000000000de") -> TestHTTPServer.Response {
+        let escaped = message.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return json10(#"{"__type":"com.amazonaws.dynamodb.v20120810#"# + type + #"","message":""# + escaped + "\"" + extra + "}", status: status,
+                      requestID: requestID)
     }
 }

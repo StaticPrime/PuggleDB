@@ -6,16 +6,16 @@ import Security
 ///
 /// `@unchecked Sendable`: it holds a `SecIdentity` and `SecCertificate`s, immutable Core Foundation objects that the
 /// Security framework allows using from any thread, in `let`s.
-final class StandInIdentity: @unchecked Sendable {
-    let identity: SecIdentity
+package final class StandInIdentity: @unchecked Sendable {
+    package let identity: SecIdentity
     /// The certificates the file holds, the identity’s own first.
-    let chain: [SecCertificate]
+    package let chain: [SecCertificate]
     /// The PEM of the chain’s self-signed CA certificate; empty when the file holds none.
-    let caPEM: String
+    package let caPEM: String
 
     /// Reads the file at `path`. When it can’t be decoded (an encryption this macOS doesn’t read), the `-legacy` file
     /// beside it is tried. Throws a sentence when neither can be opened.
-    static func load(pkcs12Path path: String, password: String) throws -> StandInIdentity {
+    package static func load(pkcs12Path path: String, password: String) throws -> StandInIdentity {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         let data: Data
         do {

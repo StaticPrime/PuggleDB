@@ -33,10 +33,11 @@ enum DebugLaunchOptions {
         defaults.bool(forKey: "DBSelfTest") || defaults.bool(forKey: "DBSelfTestPostgres") || defaults.bool(forKey: "DBSelfTestRedis")
             || defaults.bool(forKey: "DBSelfTestSQLServer") || defaults.bool(forKey: "DBSelfTestMySQL") || defaults.bool(forKey: "DBSelfTestAurora")
             || defaults.bool(forKey: "DBSelfTestMySQLWorkflow") || defaults.bool(forKey: "DBSelfTestMariaDB") || defaults.bool(forKey: "DBSelfTestSnowflake")
-            || defaults.bool(forKey: "DBSelfTestRedshift") || defaults.string(forKey: "DBSnapshot") != nil
+            || defaults.bool(forKey: "DBSelfTestRedshift") || defaults.bool(forKey: "DBSelfTestDynamoDB")
+            || defaults.string(forKey: "DBSnapshot") != nil
     }
 
-    /// `-DBWindowKind postgresql` (or `mongodb`, `redis`, `sqlserver`, `mysql`, `snowflake` or `redshift`): the kind of window
+    /// `-DBWindowKind postgresql` (or `mongodb`, `redis`, `sqlserver`, `mysql`, `snowflake`, `redshift` or `dynamodb`): the kind of window
     /// PuggleDB opens with, whatever was used last.
     static var windowKind: DatabaseKind? {
         defaults.string(forKey: "DBWindowKind").flatMap { DatabaseKind(rawValue: $0.lowercased()) }
@@ -154,11 +155,16 @@ enum DebugLaunchOptions {
                                                 hosts: [RedisHost(host: "127.0.0.1", port: sampleRedisPort)], database: 0)),
             sampleSQLServerConnection,
         ] + (usesSampleMySQL ? [sampleMySQLConnection] : []) + (usesSampleMariaDB ? [sampleMariaDBConnection] : [])
-            + (usesSampleSnowflakeWindow ? [sampleSnowflakeConnection] : []) + (usesSampleRedshiftWindow ? [sampleRedshiftConnection] : []))
+            + (usesSampleSnowflakeWindow ? [sampleSnowflakeConnection] : []) + (usesSampleRedshiftWindow ? [sampleRedshiftConnection] : [])
+            + (usesSampleDynamoDBWindow ? sampleDynamoDBConnections : []))
         let secrets = MemorySecretStore()
         // A real SQL Server's password (`-DBSQLServerPassword`), kept in memory only.
         if let password = rawArgument("DBSQLServerPassword"), let sqlServer = library.connections.first(where: { $0.kind.windowKind == .sqlServer }) {
             Task { try? await secrets.setSecrets(ConnectionSecrets(password: password), for: sqlServer.id) }
+        }
+        // The made-up DynamoDB account's secret access key, kept in memory only.
+        for dynamoDB in library.connections where dynamoDB.kind == .dynamoDB {
+            Task { try? await secrets.setSecrets(SampleDynamoDB.secrets, for: dynamoDB.id) }
         }
         // A real MySQL server's password (`-DBMySQLPassword`), kept in memory only.
         if let password = rawArgument("DBMySQLPassword"), let mySQL = library.connections.first(where: { $0.kind.windowKind == .mySQL }) {
@@ -181,7 +187,8 @@ enum DebugLaunchOptions {
                         postgresConnector: usesSamplePostgres ? SamplePostgres.connector : nil,
                         postgresCatalog: usesSamplePostgres ? SamplePostgres.catalog : .live,
                         redisConnector: usesSampleRedis ? SampleRedis.connector : nil,
-                        relationalConnectors: relationalConnectors)
+                        relationalConnectors: relationalConnectors,
+                        dynamoDBConnector: usesSampleDynamoDB ? SampleDynamoDB.connector : nil)
     }
 
     /// A few saved queries and some history on the sample connection, kept in memory only.
@@ -250,6 +257,8 @@ enum DebugLaunchOptions {
     /// connection (see `connectSampleMySQL`). With `-DBWindowKind snowflake` it's a Snowflake one; `-DBConnect` signs its
     /// sample connection in to the made-up account (see `connectSampleSnowflake`). With `-DBWindowKind redshift` it's an
     /// Amazon Redshift one; `-DBConnect` signs its sample connection in to the made-up cluster (see `connectSampleRedshift`).
+    /// With `-DBWindowKind dynamodb` it's an Amazon DynamoDB one; `-DBConnect` connects its sample connections to the made-up
+    /// account (see `connectSampleDynamoDB`).
     static func setUp(_ delegate: AppDelegate) {
         guard let app = delegate.app, let front = app.frontmostWindow, let window = front.window else { return }
         if let width = Double(defaults.string(forKey: "DBWindowWidth") ?? ""),
@@ -387,6 +396,10 @@ enum DebugLaunchOptions {
         }
         if let redshift = front as? RedshiftWindowController {
             connectSampleRedshift(connect, in: redshift, app: app)
+            return
+        }
+        if let dynamoDB = front as? DynamoDBWindowController {
+            connectSampleDynamoDB(connect, in: dynamoDB, app: app)
             return
         }
         guard let controller = front as? MainWindowController else { return }

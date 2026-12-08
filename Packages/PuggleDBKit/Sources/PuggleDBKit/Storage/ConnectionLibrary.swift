@@ -14,6 +14,7 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
     case mariaDB = "mariadb"
     case snowflake
     case redshift
+    case dynamoDB = "dynamodb"
 
     /// The database's own name.
     public var displayName: String {
@@ -29,13 +30,14 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
         case .mariaDB: "MariaDB"
         case .snowflake: "Snowflake"
         case .redshift: "Amazon Redshift"
+        case .dynamoDB: "Amazon DynamoDB"
         }
     }
 
     /// Whether PuggleDB connects to it yet. The rest are offered as coming soon, and can't be chosen.
     public var isSupported: Bool {
         switch self {
-        case .mongoDB, .mySQL, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mariaDB, .sqlite, .snowflake, .redshift: true
+        case .mongoDB, .mySQL, .postgreSQL, .redis, .sqlServer, .azureSQL, .auroraMySQL, .mariaDB, .sqlite, .snowflake, .redshift, .dynamoDB: true
         }
     }
 
@@ -45,7 +47,7 @@ public enum DatabaseKind: String, Hashable, Sendable, Codable, CaseIterable {
         switch self {
         case .azureSQL: .sqlServer
         case .auroraMySQL, .mariaDB: .mySQL
-        case .mongoDB, .mySQL, .postgreSQL, .sqlite, .sqlServer, .redis, .snowflake, .redshift: self
+        case .mongoDB, .mySQL, .postgreSQL, .sqlite, .sqlServer, .redis, .snowflake, .redshift, .dynamoDB: self
         }
     }
 
@@ -91,6 +93,8 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case snowflake(SnowflakeProfile)
         /// An Amazon Redshift provisioned cluster or Serverless workgroup.
         case redshift(RedshiftProfile)
+        /// Amazon DynamoDB in an AWS region, DynamoDB local, a custom endpoint, or a DAX cluster.
+        case dynamoDB(DynamoDBProfile)
     }
 
     public var settings: Settings
@@ -138,6 +142,11 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         self.folderID = folderID
     }
 
+    public init(dynamoDB: DynamoDBProfile, folderID: UUID? = nil) {
+        settings = .dynamoDB(dynamoDB)
+        self.folderID = folderID
+    }
+
     public var kind: DatabaseKind {
         switch settings {
         case .mongoDB: .mongoDB
@@ -148,6 +157,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlite: .sqlite
         case .snowflake: .snowflake
         case .redshift: .redshift
+        case .dynamoDB: .dynamoDB
         }
     }
 
@@ -200,6 +210,12 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         set { if let newValue { settings = .redshift(newValue) } }
     }
 
+    /// The Amazon DynamoDB settings, nil for another kind. Setting them makes this a DynamoDB connection.
+    public var dynamoDB: DynamoDBProfile? {
+        get { if case .dynamoDB(let profile) = settings { profile } else { nil } }
+        set { if let newValue { settings = .dynamoDB(newValue) } }
+    }
+
     public var id: ConnectionProfile.ID {
         switch settings {
         case .mongoDB(let profile): profile.id
@@ -210,6 +226,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlite(let profile): profile.id
         case .snowflake(let profile): profile.id
         case .redshift(let profile): profile.id
+        case .dynamoDB(let profile): profile.id
         }
     }
 
@@ -224,6 +241,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlite(let profile): profile.name
         case .snowflake(let profile): profile.name
         case .redshift(let profile): profile.name
+        case .dynamoDB(let profile): profile.name
         }
     }
 
@@ -239,6 +257,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlite(let profile): return profile.suggestedName
         case .snowflake(let profile): return profile.suggestedName
         case .redshift(let profile): return profile.suggestedName
+        case .dynamoDB(let profile): return profile.suggestedName
         }
     }
 
@@ -255,6 +274,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlite(let profile): profile.serverDescription
         case .snowflake(let profile): profile.serverDescription
         case .redshift(let profile): profile.listedServer
+        case .dynamoDB(let profile): profile.serverDescription
         }
     }
 
@@ -269,6 +289,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .sqlite(let profile): profile.color
             case .snowflake(let profile): profile.color
             case .redshift(let profile): profile.color
+            case .dynamoDB(let profile): profile.color
             }
         }
         set {
@@ -297,6 +318,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .redshift(var profile):
                 profile.color = newValue
                 settings = .redshift(profile)
+            case .dynamoDB(var profile):
+                profile.color = newValue
+                settings = .dynamoDB(profile)
             }
         }
     }
@@ -311,6 +335,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlite(let profile): profile.opensReadOnly
         case .snowflake(let profile): profile.isReadOnly
         case .redshift(let profile): profile.isReadOnly
+        case .dynamoDB(let profile): profile.isReadOnly
         }
     }
 
@@ -325,6 +350,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .sqlite(let profile): profile.lastConnectedAt
             case .snowflake(let profile): profile.lastConnectedAt
             case .redshift(let profile): profile.lastConnectedAt
+            case .dynamoDB(let profile): profile.lastConnectedAt
             }
         }
         set {
@@ -353,6 +379,9 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
             case .redshift(var profile):
                 profile.lastConnectedAt = newValue
                 settings = .redshift(profile)
+            case .dynamoDB(var profile):
+                profile.lastConnectedAt = newValue
+                settings = .dynamoDB(profile)
             }
         }
     }
@@ -369,6 +398,7 @@ public struct SavedConnection: Hashable, Sendable, Identifiable {
         case .sqlite(let profile): copy.settings = .sqlite(profile.duplicate(id: id))
         case .snowflake(let profile): copy.settings = .snowflake(profile.duplicate(id: id))
         case .redshift(let profile): copy.settings = .redshift(profile.duplicate(id: id))
+        case .dynamoDB(let profile): copy.settings = .dynamoDB(profile.duplicate(id: id))
         }
         return copy
     }
@@ -568,7 +598,8 @@ private struct LibraryFile: Codable {
 /// with `"postgresql"` or `"redis"`. SQL Server and Azure SQL Database connections both keep their settings under
 /// `"sqlserver"`, with the entry’s kind saying which (`"sqlserver"` or `"azuresql"`), and Amazon Aurora MySQL and MySQL
 /// connections theirs under `"mysql"` (`"auroramysql"` or `"mysql"`). SQLite connections keep theirs under `"sqlite"`,
-/// Snowflake connections theirs under `"snowflake"`, and Amazon Redshift connections theirs under `"redshift"`.
+/// Snowflake connections theirs under `"snowflake"`, Amazon Redshift connections theirs under `"redshift"`, and Amazon
+/// DynamoDB connections theirs under `"dynamodb"`.
 /// Entries this version can’t read keep their JSON.
 private struct LibraryEntry: Codable {
     var connection: SavedConnection?
@@ -585,7 +616,7 @@ private struct LibraryEntry: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, folder, tags, mongodb, postgresql, redis, sqlserver, mysql, sqlite, snowflake, redshift
+        case kind, folder, tags, mongodb, postgresql, redis, sqlserver, mysql, sqlite, snowflake, redshift, dynamodb
     }
 
     init(from decoder: any Decoder) throws {
@@ -621,6 +652,8 @@ private struct LibraryEntry: Codable {
             connection = (try? container.decode(SnowflakeProfile.self, forKey: .snowflake)).map { SavedConnection(snowflake: $0, folderID: folder) }
         case DatabaseKind.redshift.rawValue?:
             connection = (try? container.decode(RedshiftProfile.self, forKey: .redshift)).map { SavedConnection(redshift: $0, folderID: folder) }
+        case DatabaseKind.dynamoDB.rawValue?:
+            connection = (try? container.decode(DynamoDBProfile.self, forKey: .dynamodb)).map { SavedConnection(dynamoDB: $0, folderID: folder) }
         default:
             connection = nil
         }
@@ -644,6 +677,7 @@ private struct LibraryEntry: Codable {
         case .sqlite(let profile): try container.encode(profile, forKey: .sqlite)
         case .snowflake(let profile): try container.encode(profile, forKey: .snowflake)
         case .redshift(let profile): try container.encode(profile, forKey: .redshift)
+        case .dynamoDB(let profile): try container.encode(profile, forKey: .dynamodb)
         }
     }
 }

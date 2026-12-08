@@ -126,7 +126,7 @@ final class RedshiftStandInTestClient: Sendable {
         framer[PGSSLRequestFramer.negotiationKey] = PGTLSNegotiation(tlsOptions: options, isRequired: true)
         parameters.defaultProtocolStack.applicationProtocols.insert(framer, at: 0)
         guard let port = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { throw RedshiftStandInWireError("no port") }
-        let connection = NWConnection(host: .ipv4(.loopback), port: port, using: parameters)
+        let connection = NWConnection(host: .ipv4(.loopback), port: port, using: LoopbackConnection.ownLocalPort(parameters))
         try await RedshiftStandInNetwork.start(connection, queue: queue, timeout: patience)
         guard connection.metadata(definition: NWProtocolTLS.definition) != nil else {
             connection.forceCancel()

@@ -713,8 +713,10 @@ struct PGProtocolTests {
             }
         })
         let pooled = try await session.withConnection(to: "postgres") { $0.processID }
+        let pool = try #require((session as? PGClientSession)?.pools[ScalarName("postgres")])
         server.terminate(processID: pooled)
-        try await Task.sleep(for: .milliseconds(200))
+        // The pool knows of the end once the connection's reader has heard it, however long that takes on a busy Mac.
+        #expect(try await Live.eventually { await !pool.hasOpenConnection(to: "127.0.0.1:\(server.port)") }, "The pool never heard the server end its connection.")
         #expect(try await session.withConnection(to: "postgres") { $0.processID } != pooled)
         await connection.close()
         await session.disconnect()

@@ -77,6 +77,11 @@ enum TaskText {
         case .sqlServerMaintenance(let task): return task.summary(connectionName: connectionName)
         case .sqliteMaintenance(let task): return task.summary(connectionName: connectionName)
         case .sqliteBackup(let task): return task.summary(connectionName: connectionName)
+        case .dynamoDBExport(let task): return task.summary(connectionName: connectionName)
+        case .dynamoDBImport(let task): return task.summary(connectionName: connectionName)
+        case .dynamoDBCopy(let task): return task.summary(connectionName: connectionName)
+        case .dynamoDBBackup(let task): return task.summary(connectionName: connectionName)
+        case .dynamoDBPartiQL(let task): return task.summary(connectionName: connectionName)
         }
     }
 

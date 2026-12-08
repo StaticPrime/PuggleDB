@@ -360,9 +360,14 @@ struct SQLServerClientScriptedTests {
         }
         defer { server.stop() }
         let session = try await connect(server)
+        let pools = try #require(session as? TDSClientSession).pools
         let connection = try await session.openConnection(database: nil)
         server.dropConnections()
-        try await Task.sleep(for: .milliseconds(200))
+        // The pool knows of the drop once its connection's reader has heard it, however long that takes on a busy Mac.
+        #expect(try await Live.eventually {
+            for pool in pools where await pool.hasOpenConnection { return false }
+            return true
+        }, "The pool never heard the server drop its connection.")
         await #expect(throws: DatabaseError.self) { _ = try await connection.execute("SELECT 1") }
         #expect(try await session.query("SELECT 1", in: session.defaultDatabase).rows == [["1"]])
         await session.disconnect()

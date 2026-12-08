@@ -131,7 +131,7 @@ final class RelationalResultsGridController: NSObject, NSTableViewDataSource, NS
         // Room for a new row’s DEFAULT.
         if model.isEditable { widest = max(widest, ("DEFAULT" as NSString).size(withAttributes: [.font: Theme.codeFont(11)]).width + 16) }
         for row in rows {
-            let text = row.value(column).map { model.values.display($0, type: gridColumn.type, limit: 120) } ?? "NULL"
+            let text = row.value(column).map { model.values.display($0, type: gridColumn.type, limit: 120) } ?? model.missingText
             widest = max(widest, (text as NSString).size(withAttributes: [.font: font]).width + 16 + icon)
         }
         return min(max(widest, 56), limit)
@@ -336,8 +336,8 @@ final class RelationalResultsGridController: NSObject, NSTableViewDataSource, NS
                       symbolColor: symbolColor, struck: gridRow.isDeleted)
             cell.toolTip = isCut ? Self.cutHelp : help(for: value, type: type, shown: text)
         } else {
-            cell.show(text: "NULL", color: Theme.nullNS, font: Theme.codeFont(11), alignment: alignment, struck: gridRow.isDeleted)
-            cell.toolTip = "NULL"
+            cell.show(text: model.missingText, color: Theme.nullNS, font: Theme.codeFont(11), alignment: alignment, struck: gridRow.isDeleted)
+            cell.toolTip = model.missingHelp ?? model.missingText
         }
         cell.tint = gridRow.edited.contains(column) && !gridRow.isNew ? RelationalGridStyle.editedCellNS : nil
         cell.isFocusedCell = model.focusedColumn == column && model.selectedRows.contains(row)
@@ -709,7 +709,7 @@ final class RelationalResultsGridController: NSObject, NSTableViewDataSource, NS
         let copyAs = NSMenuItem(title: count == 1 ? "Copy Row As" : "Copy \(count) Rows As", action: nil, keyEquivalent: "")
         let formats = NSMenu(title: "Copy As")
         for format in RelationalCopyFormat.allCases {
-            let formatItem = item(format.title, #selector(copyAs(_:)))
+            let formatItem = item(format == .sqlInsert ? model.insertsTitle : format.title, #selector(copyAs(_:)))
             formatItem.representedObject = format.rawValue
             formats.addItem(formatItem)
         }

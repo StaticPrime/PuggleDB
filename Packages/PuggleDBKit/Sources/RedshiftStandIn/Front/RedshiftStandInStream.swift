@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import os
+import PuggleDBKit
 
 /// Reads and writes protocol messages on a Network connection that's ready. One task reads at a time; any task may write,
 /// each call's messages going out in one piece.
@@ -223,12 +224,14 @@ enum RedshiftStandInNetwork {
         }
     }
 
-    /// A plain TCP connection to `host:port`, started and ready.
+    /// A plain TCP connection to `host:port`, started and ready; to 127.0.0.1, from a free local port of its own
+    /// (`LoopbackConnection`).
     static func connect(host: String, port: Int, timeout: Double, label: String) async throws -> NWConnection {
         guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { throw RedshiftStandInWireError("port \(port) isn’t a port") }
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: NWParameters(tls: nil, tcp: tcp))
+        let parameters = LoopbackConnection.ownLocalPort(NWParameters(tls: nil, tcp: tcp), to: NWEndpoint.Host(host))
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: parameters)
         try await start(connection, queue: DispatchQueue(label: label), timeout: timeout)
         return connection
     }

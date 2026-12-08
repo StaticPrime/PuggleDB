@@ -18,6 +18,8 @@ final class AppModel {
     /// Server's (which Azure SQL Database connections use too) and MySQL's (Amazon Aurora MySQL's too) are PuggleDB's own
     /// clients. The SQL windows, tasks and Test Connection reach every kind through it (`relationalConnector(for:)`).
     let relationalConnectors: [DatabaseKind: any RelationalConnecting]
+    /// Amazon DynamoDB: PuggleDB's own client, signing in as each connection's AWS settings say (`liveDynamoDBConnector`).
+    let dynamoDBConnector: any DynamoDBConnecting
     let settings: AppSettings
     /// The database windows, each with its connections and tabs, the one in front first. They open, come forward and
     /// close through `AppModel+Windows`, which decides where a new connection goes.
@@ -32,13 +34,15 @@ final class AppModel {
     init(store: ConnectionLibraryStore?, secrets: any SecretStore, connector: any MongoConnector, defaults: UserDefaults,
          initialLibrary: ConnectionLibrary = ConnectionLibrary(), queries: QueryLibraryModel? = nil, tasks: TaskLibraryModel? = nil,
          postgresConnector: (any PostgresConnector)? = nil, postgresCatalog: PostgresExplorerCatalog = .live,
-         redisConnector: (any RedisConnector)? = nil, relationalConnectors: [DatabaseKind: any RelationalConnecting] = [:]) {
+         redisConnector: (any RedisConnector)? = nil, relationalConnectors: [DatabaseKind: any RelationalConnecting] = [:],
+         dynamoDBConnector: (any DynamoDBConnecting)? = nil) {
         library = LibraryModel(store: store, secrets: secrets, initial: initialLibrary)
         self.connector = connector
         self.postgresConnector = postgresConnector ?? AppModel.livePostgresConnector()
         self.postgresCatalog = postgresCatalog
         self.redisConnector = redisConnector ?? AppModel.liveRedisConnector()
         self.relationalConnectors = AppModel.liveRelationalConnectors().merging(relationalConnectors) { _, given in given }
+        self.dynamoDBConnector = dynamoDBConnector ?? AppModel.liveDynamoDBConnector()
         settings = AppSettings(defaults: defaults)
         self.queries = queries ?? QueryLibraryModel(libraryStore: nil, historyStore: nil)
         self.tasks = tasks ?? TaskLibraryModel(store: nil)

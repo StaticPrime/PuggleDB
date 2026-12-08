@@ -5,7 +5,8 @@ import SwiftUI
 /// The Tasks window (Window ▸ Tasks, ⌥⌘T): every saved task with what it does, when it runs by itself and how its
 /// last run went, and each task's recent runs. Tasks are saved from the Export, Import, Paste Collections, shell and
 /// Compare screens, and from a Redis window's Export Keys…, Import Keys…, Copy Keys To… and Upload Commands… (Save as
-/// Task…); a Redis task, and a SQL window's script, export, import, copy or dump, can be edited here (Edit…).
+/// Task…); a Redis task, a SQL window's script, export, import, copy or dump, and a DynamoDB window's export, import,
+/// copy, backup or PartiQL task can be edited here (Edit…).
 @MainActor
 final class TasksWindowController: NSWindowController {
     private static var shared: TasksWindowController?
@@ -48,6 +49,8 @@ final class TasksWindowState {
     var editingSQLServerMaintenance: SQLServerMaintenanceTaskEditorState?
     /// The SQLite maintenance or backup task being edited (`SQLiteTaskEditor`).
     var editingSQLite: SQLiteTaskEditorState?
+    /// The DynamoDB task being edited (`DynamoDBTaskEditor`).
+    var editingDynamoDB: DynamoDBTaskEditorState?
     @ObservationIgnored weak var window: NSWindow?
 
     init(model: TaskLibraryModel) {
@@ -120,6 +123,18 @@ final class TasksWindowState {
         editingRelational = RelationalTaskEditorState(task: task, model: model)
     }
 
+    /// Whether the selected task is a DynamoDB one, which Edit… changes.
+    var selectedIsDynamoDB: Bool {
+        guard let task = selected else { return false }
+        return DynamoDBTaskEditorState.isDynamoDB(task.job)
+    }
+
+    /// Edit…: the selected DynamoDB task's settings.
+    func editDynamoDBTask() {
+        guard let task = selected else { return }
+        editingDynamoDB = DynamoDBTaskEditorState(task: task, model: model)
+    }
+
     /// Lets a script task change data without asking (a task can't ask), or not.
     func toggleAllowsChanges() {
         guard let task = selected, case .script(var script) = task.job else { return }
@@ -181,7 +196,8 @@ final class TasksWindowState {
     /// What a task does, in a line; a Redis task names its connections and databases (“Export keys matching user:* from
     /// Pug Cache db0 as JSON Lines to keys.jsonl”).
     func summary(_ task: TaskDefinition) -> String {
-        guard RedisTaskEditorState.isRedis(task.job) || RelationalTaskEditorState.isRelational(task.job) else { return task.summary }
+        guard RedisTaskEditorState.isRedis(task.job) || RelationalTaskEditorState.isRelational(task.job) || DynamoDBTaskEditorState.isDynamoDB(task.job)
+        else { return task.summary }
         return task.summary { id in model.app?.library.connections.first { $0.id == id }?.displayName }
     }
 }
@@ -217,6 +233,9 @@ private struct TasksView: View {
                 }
                 if state.selectedIsSQLite {
                     BarButton(symbol: "slider.horizontal.3", help: "Edit the task’s database, steps or file") { state.editSQLiteTask() }
+                }
+                if state.selectedIsDynamoDB {
+                    BarButton(symbol: "slider.horizontal.3", help: "Edit the task’s connections, tables, file and options") { state.editDynamoDBTask() }
                 }
                 if let allows = state.selectedScriptAllowsChanges {
                     BarButton(symbol: "curlybraces", help: "Edit the script") { state.editScript() }
@@ -256,6 +275,7 @@ private struct TasksView: View {
         .sheet(item: $state.editingRelational) { editor in RelationalTaskEditor(state: editor) { state.editingRelational = nil } }
         .sheet(item: $state.editingSQLServerMaintenance) { editor in SQLServerMaintenanceTaskEditor(state: editor) { state.editingSQLServerMaintenance = nil } }
         .sheet(item: $state.editingSQLite) { editor in SQLiteTaskEditor(state: editor) { state.editingSQLite = nil } }
+        .sheet(item: $state.editingDynamoDB) { editor in DynamoDBTaskEditor(state: editor) { state.editingDynamoDB = nil } }
     }
 
     /// A date in a table: without its year when it's this year's ("Nov 28, 3:00 AM").
@@ -322,6 +342,9 @@ private struct TasksView: View {
                 if let id = ids.first, let task = state.model.library[id], SQLiteTaskEditorState.isSQLite(task.job) {
                     Button("Edit…") { state.selection = ids; state.editSQLiteTask() }
                 }
+                if let id = ids.first, let task = state.model.library[id], DynamoDBTaskEditorState.isDynamoDB(task.job) {
+                    Button("Edit…") { state.selection = ids; state.editDynamoDBTask() }
+                }
                 Button("Rename…") { state.selection = ids; state.rename() }
                 Button("Duplicate") { state.selection = ids; state.duplicate() }
             }
@@ -359,6 +382,11 @@ private struct TasksView: View {
         case .sqlServerMaintenance: "wrench.and.screwdriver"
         case .sqliteMaintenance: "wrench.and.screwdriver"
         case .sqliteBackup: "archivebox"
+        case .dynamoDBExport: "square.and.arrow.up"
+        case .dynamoDBImport: "square.and.arrow.down"
+        case .dynamoDBCopy: "doc.on.doc"
+        case .dynamoDBBackup: "archivebox"
+        case .dynamoDBPartiQL: "terminal"
         }
     }
 

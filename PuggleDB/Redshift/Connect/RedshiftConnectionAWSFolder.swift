@@ -81,6 +81,8 @@ nonisolated final class RedshiftConnectionAWSFolder: RedshiftAWSProfileFiles, @u
 
     func ssoCacheFile(named name: String) throws -> Data? { try files().ssoCacheFile(named: name) }
 
+    func loginCacheFile(named name: String) throws -> Data? { try files().loginCacheFile(named: name) }
+
     /// The folder's files, read within the bookmark's security scope. Throws a sentence saying what to do when PuggleDB
     /// may not read the folder.
     func files() throws -> RedshiftAWSProfileFolder {

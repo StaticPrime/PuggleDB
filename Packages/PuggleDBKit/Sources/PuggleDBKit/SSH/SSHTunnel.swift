@@ -343,16 +343,54 @@ final class SSHTunnelListener: Sendable {
         return tunnelListener
     }
 
-    /// A port of 127.0.0.1 that's free now: the kernel picks one for a socket that's closed again at once. A
-    /// connection then binds to it; if another program took it meanwhile, that connect fails and is retried.
+    /// A port of 127.0.0.1 that's free now, for a connection through the tunnel to bind to: picked at random below the
+    /// range macOS hands out by itself (49152–65535 unless it's set otherwise), and checked by binding a socket to it
+    /// that's closed again at once. A connection then binds to it; if another program took it meanwhile, that connect
+    /// fails and is retried.
+    ///
+    /// A port the kernel picks for such a socket comes from that range, by one of two counters: BSD sockets have one
+    /// and Network.framework's connections and listeners another, each handing out the port after the last it gave.
+    /// When the two run side by side, as they do on a busy Mac, the port the socket was just given is the next one
+    /// Network.framework gives a listener or a connection, often before this connection binds to it; the connection is
+    /// then refused with EADDRINUSE, and so is each port it tries next. Below the range only a program that asks for
+    /// the same port can take it.
     static func freePort() throws -> UInt16 {
+        let first = Int(ephemeralPortRange.lowerBound)
+        guard first > 2048 else { return try kernelPickedPort() }
+        let candidates = UInt16(max(1024, first - 16_384))...UInt16(first - 1)
+        for _ in 0..<64 {
+            let port = UInt16.random(in: candidates)
+            if (try? bindAndClose(port)) != nil { return port }
+        }
+        throw DatabaseError.connection(message: "PuggleDB couldn’t find a free port on this Mac for the SSH tunnel.")
+    }
+
+    /// The ports macOS hands out by itself: net.inet.ip.portrange.first through .last.
+    static var ephemeralPortRange: ClosedRange<UInt16> {
+        func value(_ name: String, default fallback: Int32) -> Int32 {
+            var value: Int32 = 0
+            var size = MemoryLayout<Int32>.size
+            return sysctlbyname(name, &value, &size, nil, 0) == 0 ? value : fallback
+        }
+        let first = UInt16(clamping: value("net.inet.ip.portrange.first", default: 49_152))
+        let last = UInt16(clamping: value("net.inet.ip.portrange.last", default: 65_535))
+        return min(first, last)...max(first, last)
+    }
+
+    /// A port the kernel picks for a socket bound to 127.0.0.1 and closed again at once.
+    private static func kernelPickedPort() throws -> UInt16 {
+        try bindAndClose(0)
+    }
+
+    /// Binds a socket to `port` of 127.0.0.1 (0: one the kernel picks) and closes it, returning the port it had.
+    private static func bindAndClose(_ port: UInt16) throws -> UInt16 {
         let socketDescriptor = socket(AF_INET, SOCK_STREAM, 0)
         guard socketDescriptor >= 0 else { throw DatabaseError.connection(message: "PuggleDB couldn’t find a free port on this Mac for the SSH tunnel.") }
         defer { Darwin.close(socketDescriptor) }
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = 0
+        address.sin_port = port.bigEndian
         address.sin_addr.s_addr = in_addr_t(UInt32(0x7F00_0001).bigEndian)
         var length = socklen_t(MemoryLayout<sockaddr_in>.size)
         let bound = withUnsafePointer(to: &address) { pointer in

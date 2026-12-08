@@ -182,33 +182,36 @@ struct AuroraStandInAWSTests {
         configuration.identity = .init(pkcs12Path: try AuroraStandInTestIdentity.file())
         configuration.rdsPageSize = 1
         try await StandInHarness.run(configuration: configuration) { harness in
-            try await AWSTestHooks.withOverrides(aws: harness.endpoints.awsEndpoint, hosts: harness.endpoints.hostOverrides) {
-                let directory = AuroraClusterDirectory()
-                let clusters = try await directory.clusters(region: "us-east-1", credentials: harness.endpoints.credentials)
-                #expect(clusters.map(\.identifier) == ["puggledb-test", "puggledb-test-84"])
-                let test = try #require(clusters.first)
-                #expect(test.writerInstanceID == "puggledb-test-instance-1" && test.instances.map(\.id) == ["puggledb-test-instance-1", "puggledb-test-instance-2"])
-                #expect(test.customEndpoints.map(\.name) == ["puggledb-analytics"] && test.customEndpoints.first?.isReaderOnly == true)
-                #expect(test.serverless == AuroraStandInConfiguration.Cluster.puggleDBTest.serverless && test.iamAuthenticationEnabled)
-                #expect(test.address(for: .reader) == configuration.readerEndpoint(of: .puggleDBTest))
-                let arn = try #require(test.masterUserSecretARN)
-                let secret = try await AWSSecretsManager().secret(arn, region: "us-east-1", credentials: harness.endpoints.credentials)
-                #expect(secret.username == "admin" && secret.password == "admin-pw")
-                let failing = try await directory.failover(cluster: "puggledb-test", to: nil, region: "us-east-1", credentials: harness.endpoints.credentials)
-                #expect(failing.status == "failing-over" && failing.writerInstanceID == "puggledb-test-instance-2")
-                #expect(harness.standIn.writer(of: "puggledb-test") == "puggledb-test-instance-2")
-                #expect(harness.standIn.recordedEvents.contains(.failedOver(cluster: "puggledb-test", newWriter: "puggledb-test-instance-2")))
-                let rebooting = try await directory.rebootInstance("puggledb-test-84-instance-2", region: "us-east-1", credentials: harness.endpoints.credentials)
-                #expect(rebooting.status == "rebooting")
-                let wrong = AWSCredentials(accessKeyID: harness.endpoints.accessKeyID, secretAccessKey: "WrongSecretAccessKey00000000000000000000")
-                await #expect { try await directory.clusters(region: "us-east-1", credentials: wrong) } throws: { error in
-                    (error as? AWSServiceError)?.code == "SignatureDoesNotMatch" && (error as? AWSServiceError)?.isCredentialFailure == true
-                }
-                await #expect { try await directory.cluster("nope", region: "us-east-1", credentials: harness.endpoints.credentials) } throws: { error in
-                    (error as? AWSServiceError)?.code == "DBClusterNotFoundFault"
-                }
-                #expect(harness.standIn.recordedEvents.contains(.awsRequest(service: "secretsmanager", action: "GetSecretValue", status: 200)))
+            // The Kit's clients send to this stand-in's fake endpoint themselves, so the test doesn't hold the process-wide
+            // AWS test hooks or wait behind the suites that do, a wait that would count against its time limit.
+            var directory = AuroraClusterDirectory()
+            directory.http.endpoint = harness.endpoints.awsEndpoint
+            var secrets = AWSSecretsManager()
+            secrets.http.endpoint = harness.endpoints.awsEndpoint
+            let clusters = try await directory.clusters(region: "us-east-1", credentials: harness.endpoints.credentials)
+            #expect(clusters.map(\.identifier) == ["puggledb-test", "puggledb-test-84"])
+            let test = try #require(clusters.first)
+            #expect(test.writerInstanceID == "puggledb-test-instance-1" && test.instances.map(\.id) == ["puggledb-test-instance-1", "puggledb-test-instance-2"])
+            #expect(test.customEndpoints.map(\.name) == ["puggledb-analytics"] && test.customEndpoints.first?.isReaderOnly == true)
+            #expect(test.serverless == AuroraStandInConfiguration.Cluster.puggleDBTest.serverless && test.iamAuthenticationEnabled)
+            #expect(test.address(for: .reader) == configuration.readerEndpoint(of: .puggleDBTest))
+            let arn = try #require(test.masterUserSecretARN)
+            let secret = try await secrets.secret(arn, region: "us-east-1", credentials: harness.endpoints.credentials)
+            #expect(secret.username == "admin" && secret.password == "admin-pw")
+            let failing = try await directory.failover(cluster: "puggledb-test", to: nil, region: "us-east-1", credentials: harness.endpoints.credentials)
+            #expect(failing.status == "failing-over" && failing.writerInstanceID == "puggledb-test-instance-2")
+            #expect(harness.standIn.writer(of: "puggledb-test") == "puggledb-test-instance-2")
+            #expect(harness.standIn.recordedEvents.contains(.failedOver(cluster: "puggledb-test", newWriter: "puggledb-test-instance-2")))
+            let rebooting = try await directory.rebootInstance("puggledb-test-84-instance-2", region: "us-east-1", credentials: harness.endpoints.credentials)
+            #expect(rebooting.status == "rebooting")
+            let wrong = AWSCredentials(accessKeyID: harness.endpoints.accessKeyID, secretAccessKey: "WrongSecretAccessKey00000000000000000000")
+            await #expect { try await directory.clusters(region: "us-east-1", credentials: wrong) } throws: { error in
+                (error as? AWSServiceError)?.code == "SignatureDoesNotMatch" && (error as? AWSServiceError)?.isCredentialFailure == true
             }
+            await #expect { try await directory.cluster("nope", region: "us-east-1", credentials: harness.endpoints.credentials) } throws: { error in
+                (error as? AWSServiceError)?.code == "DBClusterNotFoundFault"
+            }
+            #expect(harness.standIn.recordedEvents.contains(.awsRequest(service: "secretsmanager", action: "GetSecretValue", status: 200)))
         }
     }
 

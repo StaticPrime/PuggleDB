@@ -77,7 +77,8 @@ final class TaskLibraryModel {
         let lender = SessionLender(app: app)
         let runner = TaskRunner(sessions: { id in try await lender.session(for: id) }, postgresSessions: { id in try await lender.postgresSession(for: id) },
                                 redisSessions: { id in try await lender.redisSession(for: id) },
-                                relationalSessions: { id in try await lender.relationalSession(for: id) })
+                                relationalSessions: { id in try await lender.relationalSession(for: id) },
+                                dynamoDBSessions: { id in try await lender.dynamoDBSession(for: id) })
         let result = TaskRunHolder()
         let operation = app.operations.start(task.name, detail: scheduled ? "Scheduled task" : task.summary, symbol: "checklist",
                                              connections: task.connectionIDs, unit: unit(of: task.job)) { stop, progress in
@@ -154,6 +155,7 @@ actor SessionLender {
     private var openedPostgres: [ConnectionProfile.ID: any PostgresSession] = [:]
     private var openedRedis: [ConnectionProfile.ID: any RedisSession] = [:]
     private var openedRelational: [ConnectionProfile.ID: any RelationalSession] = [:]
+    private var openedDynamoDB: [ConnectionProfile.ID: DynamoDBSession] = [:]
 
     init(app: AppModel) {
         self.app = app
@@ -207,6 +209,19 @@ actor SessionLender {
         return session
     }
 
+    /// An Amazon DynamoDB connection's session: the one open in a window, else one connected with its saved settings and
+    /// the keychain's secrets through the app's DynamoDB connector (closed by `closeOpened`). A connection that's gone, or
+    /// isn't a DynamoDB one, is `MissingConnection`.
+    func dynamoDBSession(for id: ConnectionProfile.ID) async throws -> DynamoDBSession {
+        if let open = await MainActor.run(body: { app.openDynamoDBConnection(id)?.session }) { return open }
+        if let session = openedDynamoDB[id] { return session }
+        let now = try await settingsAndSecrets(for: id)
+        guard now.saved.dynamoDB != nil else { throw TaskRunner.MissingConnection(id) }
+        let session = try await app.dynamoDBConnector.connect(now.saved, secrets: now.secrets)
+        openedDynamoDB[id] = session
+        return session
+    }
+
     /// A connection's settings with the secrets saved with them, so a password just saved goes only where it was saved for.
     private func settingsAndSecrets(for id: ConnectionProfile.ID) async throws -> (saved: SavedConnection, secrets: ConnectionSecrets) {
         let now = try await app.library.settingsAndSecrets(for: id)
@@ -222,16 +237,18 @@ actor SessionLender {
         for session in openedPostgres.values { await session.disconnect() }
         for session in openedRedis.values { await session.disconnect() }
         for session in openedRelational.values { await session.disconnect() }
+        for session in openedDynamoDB.values { await session.close() }
         opened = [:]
         openedPostgres = [:]
         openedRedis = [:]
         openedRelational = [:]
+        openedDynamoDB = [:]
     }
 }
 
 extension TaskDefinition.Job {
     /// What a run of the job counts: a PostgreSQL job's rows (a script's statements), a Redis job's keys (an upload's
-    /// commands), a MongoDB job's documents.
+    /// commands), a DynamoDB job's items (a backup's tables, PartiQL's statements), a MongoDB job's documents.
     var unit: OperationUnit {
         switch self {
         case .postgresScript: .statements
@@ -244,6 +261,9 @@ extension TaskDefinition.Job {
         case .relationalExport, .relationalImport, .relationalCopy: .rows
         case .relationalDump: .objects
         case .export, .importData, .copy, .restore, .script, .compare: .documents
+        case .dynamoDBExport, .dynamoDBImport, .dynamoDBCopy: .dynamoDBItems
+        case .dynamoDBBackup: .dynamoDBTables
+        case .dynamoDBPartiQL: .statements
         }
     }
 }

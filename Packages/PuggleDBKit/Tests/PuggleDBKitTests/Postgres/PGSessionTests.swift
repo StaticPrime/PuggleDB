@@ -468,7 +468,8 @@ final class PGBridgeTarget: SSHTestTarget, @unchecked Sendable {
     func received(_ bytes: [UInt8], reply: @escaping @Sendable ([UInt8]) async -> Void) async {
         let connection = lock.withLock { () -> NWConnection in
             if let connection = self.connection { return connection }
-            let connection = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port) ?? .any, using: .tcp)
+            // From a free local port of its own, so a port an SSH tunnel's connection asked for can't refuse it.
+            let connection = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port) ?? .any, using: LoopbackConnection.ownLocalPort(.tcp))
             connection.start(queue: DispatchQueue(label: "PGBridgeTarget"))
             self.connection = connection
             Self.pump(connection, reply)

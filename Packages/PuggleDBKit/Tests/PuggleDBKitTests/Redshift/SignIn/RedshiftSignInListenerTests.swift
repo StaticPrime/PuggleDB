@@ -91,10 +91,18 @@ struct RedshiftSignInListenerTests {
             try await Task.sleep(for: .milliseconds(100))
             task.cancel()
             await #expect(throws: CancellationError.self) { try await task.value }
-            try await Task.sleep(for: .milliseconds(100))
-            let again = RedshiftSignInListener(port: UInt16(port), expecting: .samlResponse)
-            defer { again.stop() }
-            return (port, try await again.start())
+            // The port is free again once the cancelled listener has closed, which a busy Mac can take more than a
+            // moment to do: a listener is started on it until it isn't taken, for at most five seconds.
+            let deadline = ContinuousClock.now + .seconds(5)
+            while true {
+                let again = RedshiftSignInListener(port: UInt16(port), expecting: .samlResponse)
+                defer { again.stop() }
+                do {
+                    return (port, try await again.start())
+                } catch let error where Support.isTaken(port, by: error) && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
         }
         #expect(startedAgain == UInt16(port))
     }

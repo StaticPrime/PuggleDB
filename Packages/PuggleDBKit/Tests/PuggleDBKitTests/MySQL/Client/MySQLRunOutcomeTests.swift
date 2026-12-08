@@ -18,6 +18,21 @@ struct MySQLRunOutcomeTests {
         }
     }
 
+    /// A file of a line every 25 ms for a minute, the suite's time limit, so a stop ends it, however long the stop takes
+    /// on a busy Mac: a file that ran out first would be ended as a whole one, which these tests tell from one cut short.
+    private static func longFile() -> AsyncThrowingStream<Data, any Error> {
+        AsyncThrowingStream { continuation in
+            let feed = Task {
+                for line in 1...2_400 where !Task.isCancelled {
+                    continuation.yield(Data("\(line)\n".utf8))
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in feed.cancel() }
+        }
+    }
+
     private static func pings(_ server: ScriptedMySQLServer) -> Int {
         server.events.filter { $0 == .command(MySQLCommand.ping.rawValue) }.count
     }
@@ -90,18 +105,7 @@ struct MySQLRunOutcomeTests {
         defer { server.stop() }
         let session = try await server.session()
         let connection = try await session.openConnection(database: nil)
-        await connection.setLocalFileProvider { _ in
-            AsyncThrowingStream { continuation in
-                let feed = Task {
-                    for line in 1...200 where !Task.isCancelled {
-                        continuation.yield(Data("\(line)\n".utf8))
-                        try? await Task.sleep(for: .milliseconds(25))
-                    }
-                    continuation.finish()
-                }
-                continuation.onTermination = { _ in feed.cancel() }
-            }
-        }
+        await connection.setLocalFileProvider { _ in Self.longFile() }
         let sql = "LOAD DATA LOCAL INFILE 'big.csv' INTO TABLE t"
         let run = Task { try await connection.execute(sql) }
         await Self.received(sql, on: server)
@@ -131,18 +135,7 @@ struct MySQLRunOutcomeTests {
         defer { server.stop() }
         let session = try await server.session()
         let connection = try await session.openConnection(database: nil) as! MySQLClientConnection
-        await connection.setLocalFileProvider { _ in
-            AsyncThrowingStream { continuation in
-                let feed = Task {
-                    for line in 1...200 where !Task.isCancelled {
-                        continuation.yield(Data("\(line)\n".utf8))
-                        try? await Task.sleep(for: .milliseconds(25))
-                    }
-                    continuation.finish()
-                }
-                continuation.onTermination = { _ in feed.cancel() }
-            }
-        }
+        await connection.setLocalFileProvider { _ in Self.longFile() }
         let sql = "LOAD DATA LOCAL INFILE 'big.csv' INTO TABLE t"
         let run = Task { try await connection.execute(sql) }
         await Self.received(sql, on: server)
@@ -168,18 +161,7 @@ struct MySQLRunOutcomeTests {
         defer { server.stop() }
         let session = try await server.session()
         let connection = try await session.openConnection(database: nil) as! MySQLClientConnection
-        await connection.setLocalFileProvider { _ in
-            AsyncThrowingStream { continuation in
-                let feed = Task {
-                    for line in 1...200 where !Task.isCancelled {
-                        continuation.yield(Data("\(line)\n".utf8))
-                        try? await Task.sleep(for: .milliseconds(25))
-                    }
-                    continuation.finish()
-                }
-                continuation.onTermination = { _ in feed.cancel() }
-            }
-        }
+        await connection.setLocalFileProvider { _ in Self.longFile() }
         let accepted = server.acceptedConnections
         let sql = "LOAD DATA LOCAL INFILE 'big.csv' INTO TABLE t"
         let run = Task {

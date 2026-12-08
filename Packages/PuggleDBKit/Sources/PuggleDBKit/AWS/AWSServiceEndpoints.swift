@@ -69,6 +69,16 @@ public enum AWSServiceEndpoints {
         return (labels + [hostLabel(region.code), region.domain]).joined(separator: ".")
     }
 
+    /// The `Host` header URLSession sends for a URL, which a signature for the host actually sent must cover: the host
+    /// in lower case, with the port when it isn't the scheme's own ("localhost:8000"), an IPv6 address in brackets.
+    public static func hostHeader(of url: URL) -> String {
+        var host = (url.host ?? "").lowercased()
+        if host.contains(":"), !host.hasPrefix("[") { host = "[" + host + "]" }
+        let scheme = url.scheme?.lowercased() ?? "https"
+        guard let port = url.port, port != (scheme == "http" ? 80 : 443) else { return host }
+        return host + ":" + String(port)
+    }
+
     /// The text in lower case with anything but letters, digits and hyphens left out.
     private static func hostLabel(_ text: String) -> String {
         String(text.lowercased().unicodeScalars.filter { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" })
