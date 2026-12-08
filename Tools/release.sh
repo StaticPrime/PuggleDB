@@ -8,8 +8,8 @@
 #
 # It raises the version (MARKETING_VERSION) and the build number (CURRENT_PROJECT_VERSION) in the
 # Xcode project, commits "Release version X.Y.Z", tags it vX.Y.Z and pushes both to GitHub. The tag
-# starts the Release workflow (.github/workflows/release.yml), which runs the package tests, builds
-# the installer with Tools/make-installer.sh and publishes it as a GitHub release.
+# starts the Release workflow (.github/workflows/release.yml), which builds the installer with
+# Tools/make-installer.sh and publishes it as a GitHub release. It doesn't run the tests: run them first.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

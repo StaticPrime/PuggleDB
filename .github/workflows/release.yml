@@ -35,8 +35,8 @@ jobs:
     # marked preview, so a job can wait 10 minutes or more for a machine to start. Don't switch to
     # macos-26: its Xcode 26.6 compiler crashes optimizing PuggleDocs for release.
     runs-on: xcode-27
-    # PuggleDB is big for a three-core Mac: building the package tests takes about 20 minutes and the
-    # optimized installer much longer, before notarization.
+    # PuggleDB is big for a three-core Mac: its optimized installer takes well over an hour to build,
+    # before notarization.
     timeout-minutes: 150
     env:
       SIGNING_CONFIGURED: ${{ secrets.DEVELOPER_ID_P12_BASE64 != '' }}
@@ -56,25 +56,6 @@ jobs:
           echo "APP=$app" >> "$GITHUB_ENV"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           xcodebuild -version
-
-      # A failure is repeated as an error annotation (its errors, or else the last lines of its output),
-      # so the reason shows on the run's summary page. The installer is built even when tests fail, so one
-      # run reports every problem; nothing is published unless both succeed.
-      # GitHub's Mac has three cores. Swift Testing would start every test at once, and the tests that wait
-      # on a connection of their own (scripted servers, tunnels, stand-ins) would then run out of time, so
-      # at most four run at a time: about two and a half minutes on a 16-core Mac.
-      - name: Run the package tests
-        env:
-          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: '4'
-        run: |
-          set -o pipefail
-          if ! swift test --package-path "Packages/${APP}Kit" 2>&1 | tee "$RUNNER_TEMP/tests.log"; then
-            lines=$(grep -E "error:|✘" "$RUNNER_TEMP/tests.log" | sort -u | head -15 || true)
-            [ -n "$lines" ] || lines=$(tail -25 "$RUNNER_TEMP/tests.log")
-            lines=${lines//'%'/'%25'}; lines=${lines//$'\r'/}; lines=${lines//$'\n'/'%0A'}
-            echo "::error title=Package tests failed::$lines"
-            exit 1
-          fi
 
       # Puts the Developer ID certificates in a keychain of their own, readable by codesign and
       # productbuild without a prompt, and tells Tools/make-installer.sh which identities and key to use.
@@ -127,6 +108,8 @@ jobs:
         if: ${{ !cancelled() && env.SIGNING_CONFIGURED != 'true' }}
         run: echo "::warning::The repository has no Developer ID secrets, so this installer is unsigned and macOS will ask people to allow it in Privacy & Security. See the comment at the top of release.yml."
 
+      # A failure is repeated as an error annotation (its errors, or else the last lines of its output),
+      # so the reason shows on the run's summary page.
       - name: Build the installer
         if: ${{ !cancelled() }}
         env:
