@@ -36,7 +36,7 @@ jobs:
     # macos-26: its Xcode 26.6 compiler crashes optimizing PuggleDocs for release.
     runs-on: xcode-27
     # PuggleDB is big for a three-core Mac: building the package tests takes about 20 minutes and the
-    # optimized installer for both kinds of Mac much longer, before notarization.
+    # optimized installer much longer, before notarization.
     timeout-minutes: 150
     env:
       SIGNING_CONFIGURED: ${{ secrets.DEVELOPER_ID_P12_BASE64 != '' }}
