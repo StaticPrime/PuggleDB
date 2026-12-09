@@ -769,11 +769,21 @@ extension MenuBuilder {
         }
     }
 
+    /// The Edit menu's text commands, which every text field answers: they show in every kind's windows, even though a
+    /// PostgreSQL window's controller answers Copy and Paste too (copying tables in its explorer). A hidden item's
+    /// shortcut does nothing, so hiding them would take ⌘C and ⌘V from every text field once another kind's window had
+    /// been in front.
+    private static let textEditingActions: Set<Selector> = [
+        #selector(NSText.cut(_:)), #selector(NSText.copy(_:)), #selector(NSText.paste(_:)), #selector(NSText.delete(_:)),
+        #selector(NSText.selectAll(_:)), Selector(("undo:")), Selector(("redo:")),
+    ]
+
     /// The kinds of database whose windows answer a command: those whose window controllers have it, or whose views
     /// answer it, unless the kind has no use for it (a SQL kind's `unusedSharedCommands`). Empty for the app's own
     /// commands and the text views'.
     static func owners(of action: Selector) -> Set<DatabaseKind> {
-        Set(windowClasses.filter { entry in
+        guard !textEditingActions.contains(action) else { return [] }
+        return Set(windowClasses.filter { entry in
             if (entry.controller as? RelationalWindowController.Type)?.unusedSharedCommands.contains(action) == true { return false }
             return entry.controller.instancesRespond(to: action) || viewActions[entry.kind]?.contains(action) == true
         }.map(\.kind))
