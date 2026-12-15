@@ -200,6 +200,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func showAboutWindow(_ sender: Any?) { AboutWindowController.show() }
 
+    /// PuggleDB ▸ Check for Updates…: what it finds shows on the window in front.
+    @objc func checkForUpdates(_ sender: Any?) {
+        // The database's window, not a panel or popover that has the keyboard just now.
+        UpdateController.shared.checkForUpdates(in: NSApp.mainWindow ?? NSApp.keyWindow)
+    }
+
     @objc func showSettings(_ sender: Any?) { SettingsWindowController.show(app) }
 }
 
